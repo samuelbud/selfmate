@@ -340,7 +340,7 @@ function imports_() {
 }
 
 function upgrade_() {
-  if (prop_('SCHEMA') === '9h' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
+  if (prop_('SCHEMA') === '9i' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -423,6 +423,10 @@ function upgrade_() {
       ensureEvents_();
       eventTriggers_();
       setProp_('SCHEMA', '9h');
+    }
+    if (prop_('SCHEMA') < '9i') {         // workshops first: Numma and studio shops read directly, onevent.ro off
+      evUpgradeSources_();
+      setProp_('SCHEMA', '9i');
     }
     imports_().filter(h => !prop_('IMPORTED_' + h.id)).forEach(h => {
       appendRows_('Transactions', h.transactions);

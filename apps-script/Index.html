@@ -3522,17 +3522,22 @@ function evAll() {
 }
 const evByDate = (a, b) => a.next < b.next ? -1 : a.next > b.next ? 1 : String(a.e.Time || '') < String(b.e.Time || '') ? -1 : 1;
 const evMarked = x => ['going', 'maybe'].includes(x.e.MyStatus) || ['going', 'maybe'].includes(x.e.PartnerStatus);
-// marked: either of you said Going/Maybe. picks: the best n (at most 3 of a type while others are left). more: the rest that fits. skipped: yours.
+// marked: either of you said Going/Maybe. workshops: every food/craft workshop in the next EV_WORKSHOP_DAYS (they need booking).
+// picks: the best n other events (at most 3 of a type while others are left). more: the rest that fits. skipped: yours.
+const EV_WORKSHOP_DAYS = 45, EV_WORKSHOP = ['food', 'craft'];
 function evLists() {
-  const until = evShift(todayISO(), EV_DAYS), all = evAll(), mine = evMineCol();
+  const until = evShift(todayISO(), EV_DAYS), untilW = evShift(todayISO(), EV_WORKSHOP_DAYS), all = evAll(), mine = evMineCol();
   const marked = all.filter(evMarked).sort(evByDate);
-  const open = all.filter(x => !evMarked(x) && x.e[mine] !== 'skip' && x.next <= until && (x.score >= 1 || x.e.Source === 'manual'))
+  const fits = x => !evMarked(x) && x.e[mine] !== 'skip' && (x.score >= 1 || x.e.Source === 'manual');
+  const workshops = all.filter(x => fits(x) && EV_WORKSHOP.includes(x.e.Type) && x.next <= untilW).sort(evByDate);
+  const open = all.filter(x => fits(x) && !EV_WORKSHOP.includes(x.e.Type) && x.next <= until)
     .sort((a, b) => b.score - a.score || evByDate(a, b));
   const n = Math.max(1, Number(D.settings.EventPicks) || 10), picks = [], per = {};
   open.forEach(x => { if (picks.length < n && (per[x.e.Type] || 0) < 3) { picks.push(x); per[x.e.Type] = (per[x.e.Type] || 0) + 1; } });
   open.forEach(x => { if (picks.length < n && !picks.includes(x)) picks.push(x); });
-  return { marked, picks: picks.sort(evByDate), more: open.filter(x => !picks.includes(x)).sort(evByDate),
-           skipped: all.filter(x => x.e[mine] === 'skip').sort(evByDate), later: all.filter(x => !evMarked(x) && x.e[mine] !== 'skip' && x.next > until && x.e.Source === 'manual') };
+  return { marked, workshops, picks: picks.sort(evByDate), more: open.filter(x => !picks.includes(x)).sort(evByDate),
+           skipped: all.filter(x => x.e[mine] === 'skip').sort(evByDate),
+           later: all.filter(x => !evMarked(x) && x.e[mine] !== 'skip' && !workshops.includes(x) && x.next > until && x.e.Source === 'manual').sort(evByDate) };
 }
 const evDay = iso => new Date(iso + 'T00:00:00');
 function evCard(x) {
@@ -3559,25 +3564,30 @@ function evMark(id, status) {
 }
 function eventsTeaser() {
   const L = evLists(), going = L.marked.filter(x => x.e[evMineCol()] === 'going').length;
-  const line = L.picks.length ? L.picks.length + ' pick' + (L.picks.length === 1 ? '' : 's') + ' for the next ' + EV_DAYS + ' days' + (going ? ' · ' + going + ' going' : '')
-    : going ? going + ' going' : 'Things to do nearby, picked from what you like';
-  return `<div class="card mapteaser" style="margin-top:0;margin-bottom:14px" onclick="go('dates','@events')"><div class="globe">🎟️</div><div class="grow">
-    <b>Events</b><div class="muted small">${esc(line)}</div></div><span class="muted">›</span></div>`;
+  const n = (k, w) => k ? k + ' ' + w + (k === 1 ? '' : 's') : '';
+  const line = [n(L.workshops.length, 'workshop'), n(L.picks.length, 'event'), going ? going + ' going' : ''].filter(Boolean).join(' · ')
+    || 'Workshops and things to do nearby, picked from what you like';
+  return `<div class="card mapteaser" style="margin-top:0;margin-bottom:14px" onclick="go('dates','@events')"><div class="globe">🧶</div><div class="grow">
+    <b>Workshops & events</b><div class="muted small">${esc(line)}</div></div><span class="muted">›</span></div>`;
 }
 function viewEvents() {
   const L = evLists(), info = D.eventsInfo, needLikes = !evLike().mine.length;
   const sec = (title, list) => list.length ? `<h2>${title} (${list.length})</h2>${list.map(evCard).join('')}` : '';
   const dayName = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' }[String(D.settings.EventEmailDay || 'Thu').slice(0, 3)] || 'Thursday';
   const hour = String(D.settings.EventEmailHour === undefined || D.settings.EventEmailHour === '' ? 18 : D.settings.EventEmailHour).padStart(2, '0') + ':00';
-  return `<button class="back" onclick="go('dates')">‹ Dates</button><h1>Events</h1>
-    <p class="muted small" style="margin-top:-4px">The next ${EV_DAYS} days, picked from what you and ${esc(evOtherName())} like. A new list comes every ${dayName} at ${hour}, by email too.</p>
-    <div class="btns"><button class="btn" onclick="eventModal(0)">+ Add an event</button><button class="btn ghost" style="flex:none" onclick="eventSettings()" aria-label="Event settings">⚙️</button></div>
+  const wk = id => L.workshops.filter(x => x.e.Type === id);
+  return `<button class="back" onclick="go('dates')">‹ Dates</button><h1>Workshops & events</h1>
+    <p class="muted small" style="margin-top:-4px">Workshops for the next ${Math.round(EV_WORKSHOP_DAYS / 7)} weeks, other events for the next ${EV_DAYS} days, picked from what you and ${esc(evOtherName())} like. A new list comes every ${dayName} at ${hour}, by email too.</p>
+    <div class="btns"><button class="btn" onclick="eventModal(0)">+ Add one</button><button class="btn ghost" style="flex:none" onclick="eventSettings()" aria-label="Event settings">⚙️</button></div>
     ${needLikes ? `<div class="card" onclick="eventSettings()" style="cursor:pointer"><b>Pick what you like</b><div class="muted small">So the list fits you too. Tap here.</div></div>` : ''}
     ${sec('Going & maybe', L.marked)}
-    ${sec(L.marked.length ? 'More picks' : 'Picks', L.picks)}
+    ${sec('🧶 Craft workshops', wk('craft'))}
+    ${sec('🍳 Food workshops', wk('food'))}
+    ${L.workshops.length || !(L.marked.length + L.picks.length) ? '' : `<p class="muted small">No workshops found for the next weeks yet.</p>`}
+    ${sec(L.marked.length || L.workshops.length ? '🎟️ Events, next ' + EV_DAYS + ' days' : 'Picks', L.picks)}
     ${L.more.length ? (SEG.evMore ? sec('Also fits', L.more) : `<button class="btn ghost wide" onclick="SEG.evMore=1;render()">Show ${L.more.length} more that fit</button>`) : ''}
     ${sec('Added for later', L.later)}
-    ${L.marked.length + L.picks.length + L.more.length + L.later.length ? '' : `<p class="muted">No events yet. 🌿 ${D.role === 'owner' ? 'Tap ⚙️ → Look now, or wait for ' + dayName + '.' : 'The list comes on ' + dayName + '.'}</p>`}
+    ${L.marked.length + L.workshops.length + L.picks.length + L.more.length + L.later.length ? '' : `<p class="muted">Nothing yet. 🌿 ${D.role === 'owner' ? 'Tap ⚙️ → Look now, or wait for ' + dayName + '.' : 'The list comes on ' + dayName + '.'}</p>`}
     ${L.skipped.length ? (SEG.evSkip ? sec('Skipped', L.skipped) : `<p><button class="back" onclick="SEG.evSkip=1;render()">Show what you skipped (${L.skipped.length})</button></p>`) : ''}
     ${D.role === 'owner' && info ? `<p class="muted small" style="margin-top:20px">Last look: ${fmt(String(info.at).slice(0, 10))}, ${info.added} new. ${(info.sources || []).map(s => esc(s.name) + ' ' + (s.err && !s.found ? '⚠️' : s.found)).join(' · ')}</p>` : ''}
     <p class="muted small" style="margin-top:${D.role === 'owner' && info ? 4 : 24}px">🤝 You share this list with ${D.role === 'owner' ? 'your partner' : 'the owner'}. Each of you has your own Going / Maybe / Skip.</p>`;
@@ -3634,7 +3644,7 @@ function eventSettings() {
         <div class="grow"><label>Picks</label><input id="evn2" type="number" min="1" max="40" value="${esc(s.EventPicks || 10)}"></div></div>
       <label>Sites to read (one per line; start a line with # to pause it)</label>
       <textarea id="evsrc" rows="5" style="font-size:13px">${esc(s.EventSources || '')}</textarea>
-      <p class="muted small">Works with sites that show events in the standard format most ticket sites use, and with calendar links (.ics, a Meetup group's "events/ical").</p>
+      <p class="muted small">Works with sites that show events in the standard format most ticket sites use, calendar links (.ics, a Meetup group's "events/ical"), event lists in .json and online shops that sell workshop places (WooCommerce: add /wp-json/wc/store/v1/products?search=workshop to the shop's address; Shopify: /collections/all.atom), site maps whose addresses carry dates (/sitemap.xml) and WordPress news posts (/wp-json/wp/v2/posts?search=atelier). Add " | craft" or " | food" after a workshop place's address so all it lists counts as that kind.</p>
       ${info ? `<p class="muted small">Last look ${fmt(String(info.at).slice(0, 10))}: ${(info.sources || []).map(x => `${esc(x.name)}: ${x.found} found, ${x.kept} kept${x.err ? ' ⚠️ ' + esc(x.err) : ''}`).join('<br>')}</p>` : ''}` : ''}
     <div class="btns"><button class="btn" id="evsave" onclick="saveEventSettings()">Save</button>
       ${own ? `<button class="btn ghost" id="evlook" onclick="lookForEvents()">Look now</button>` : ''}</div>`);
@@ -4069,7 +4079,7 @@ const MOCK = (() => {
     habit: { n: 5, last: off(-9), plan: '' },
     settings: { PartnerName: 'Jo', EventInterests: 'food, craft, classical, jazz, comedy, film, exhibition, fair, sport', PartnerEventInterests: 'theatre, food, jazz',
       EventHide: 'kids, hungarian', EventPicks: 10, EventEmailDay: 'Thu', EventEmailHour: 18,
-      EventSources: ['zilesinopti.ro/evenimente-cluj/', 'www.onevent.ro/cluj/atelier/', 'www.iabilet.ro/bilete-in-cluj-napoca/'].map(x => 'https:/' + '/' + x).join(String.fromCharCode(10)),
+      EventSources: ['www.numma.ro/events-cache.json | food', 'alexandraconstantinescu.ro/wp-json/wc/store/v1/products?per_page=50&search=workshop | craft', 'zilesinopti.ro/evenimente-cluj/', 'www.iabilet.ro/bilete-in-cluj-napoca/'].map(x => 'https:/' + '/' + x).concat('# https:/' + '/www.onevent.ro/cluj/atelier/ | craft   (blocks Google: the Claude scout reads it)').join(String.fromCharCode(10)),
       HomeCountry: 'RO', MonthlyIncome: 9000, MonthlySavings: 1500, SrlTaxPotPct: 1, HabitStart: off(-12), LastCheckin: off(-6), PartnerEmail: '', Checkins: 5 },
     dates: [
       { _row: 2, Title: 'RCA: Car', Area: 'Car', Due: off(5), RepeatMonths: 12, Cost: 1100 },
@@ -4172,24 +4182,27 @@ const MOCK = (() => {
       ['theatre', 'Theatre & dance shows', '🎭'], ['concert', 'Concerts (bands)', '🎸'], ['social', 'Quiz, talks & meetups', '🗣️'],
       ['cinema', 'Regular cinema', '🍿'], ['other', 'Other', '📌']],
     events: [
-      ['Atelier de pâine cu maia', 5, '18:00', 'Strada Horea 2', 'food', 'yes', 'onevent.ro', 'going', 'maybe'],
-      ['Atelier de pictură pe ceramică', 2, '11:00', 'Studio Lut', 'craft', 'yes', 'onevent.ro'],
-      ['Atelier de tricotat poșetă pufoasă', 1, '16:00', 'Casa Tranzit', 'craft', 'yes', 'onevent.ro'],
+      ['Atelier de pâine cu maia', 5, '18:00', 'Strada Horea 2', 'food', 'yes', 'numma.ro', 'going', 'maybe'],
+      ['Workshop de ceramică', 8, '12:00', '', 'craft', 'yes', 'alexandraconstantinescu.ro'],
+      ['Sarmale de Crăciun', 11, '18:00', 'Str. Moldovei 4', 'food', 'yes', 'numma.ro'],
+      ['Cina de Craciun', 16, '18:00', 'Str. Moldovei 4', 'food', 'yes', 'numma.ro'],
+      ['Ceramic workshop: make your own mug', 30, '18:00', '', 'craft', 'yes', 'littleceramicstudio.com'],
+      ['Atelier de tricotat poșetă pufoasă', 1, '16:00', 'Casa Tranzit', 'craft', 'yes', 'zilesinopti.ro'],
       ['Vivaldi: Anotimpurile', 1, '19:00', 'Filarmonica de Stat Transilvania', 'classical', '', 'zilesinopti.ro'],
       ['AISSA & FLORIN PANĂ | JAZZ STANDARDS', 9, '20:00', 'Form Space', 'jazz', 'yes', 'iabilet.ro', '', 'going'],
       ['Bang? Marry? Kill? 5 EUR comedy show in English', 2, '', 'Londoner Pub', 'comedy', 'yes', 'eventbrite.com'],
       ['Trilogia Dune [Maratonul complet]', 9, '11:00', 'Cinema Arta Cluj', 'film', '', 'zilesinopti.ro'],
       ['Ion Grigorescu. Picturi pe teme creștine', 0, '10:00', 'Muzeul de Artă Cluj-Napoca', 'exhibition', '', 'zilesinopti.ro', '', '', 9],
-      ['Târgul de Solstițiu', 14, '', 'Piața Unirii', 'fair', '', 'onevent.ro'],
+      ['Târgul de Solstițiu', 14, '', 'Piața Unirii', 'fair', '', 'zilesinopti.ro'],
       ['Schilodul din Inishmaan', 2, '19:00', 'Teatrul Național', 'theatre', '', 'zilesinopti.ro'],
-      ['Atelier coronițe de Crăciun', 4, '17:00', 'Florăria Verde', 'craft', 'yes', 'onevent.ro', 'skip'],
+      ['Atelier coronițe de Crăciun', 4, '17:00', 'Florăria Verde', 'craft', 'yes', 'zilesinopti.ro', 'skip'],
       ['Lacul Lebedelor: Concert de Crăciun', 8, '19:00', 'Opera Națională Română', 'classical', 'yes', 'zilesinopti.ro'],
-      ['Curs Grill & Gather', 10, '10:00', 'Grill Expert Academy', 'food', 'yes', 'onevent.ro'],
+      ['Curs Grill & Gather', 24, '10:00', 'Grill Expert Academy', 'food', 'yes', 'eventbrite.com'],
       ['Climbing jam night', 6, '18:00', 'SKAI Urban Crag', 'sport', '', 'manual'],
     ].map((x, i) => ({ _row: 400 + i, Id: 'ev' + i, Title: x[0], Start: off(x[1]), Time: x[2], Venue: x[3], Type: x[4], Booking: x[5], Source: x[6],
       MyStatus: x[7] || '', PartnerStatus: x[8] || '', End: x[9] ? off(x[9]) : '', Link: x[6] === 'manual' ? '' : 'https:/' + '/' + x[6] + '/evenimente/' + i })),
-    eventsInfo: { at: new Date().toISOString(), added: 13, updated: 0, removed: 0, sources: [{ name: 'zilesinopti.ro', found: 164, kept: 27, err: '' },
-      { name: 'onevent.ro', found: 37, kept: 15, err: '' }, { name: 'iabilet.ro', found: 24, kept: 3, err: '' }, { name: 'eventbrite.com', found: 10, kept: 2, err: '' }] },
+    eventsInfo: { at: new Date().toISOString(), added: 13, updated: 0, removed: 0, sources: [{ name: 'numma.ro', found: 2, kept: 2, err: '' },
+      { name: 'alexandraconstantinescu.ro', found: 1, kept: 1, err: '' }, { name: 'littleceramicstudio.com', found: 0, kept: 0, err: '' }, { name: 'zilesinopti.ro', found: 164, kept: 27, err: '' }, { name: 'iabilet.ro', found: 24, kept: 3, err: '' }, { name: 'eventbrite.com', found: 10, kept: 2, err: '' }] },
     places: [
       { _row: 2, Place: 'Northern lights in Tromsø', Categories: 'Nature', Added: off(-2) },
       { _row: 3, Place: 'Idea from Facebook', Link: 'https:/' + '/www.facebook.com/watch/?v=2', Added: off(-5) }],

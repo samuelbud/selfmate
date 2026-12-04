@@ -26,16 +26,32 @@ const EVENT_TYPES = [
   ['theatre', 'Theatre & dance shows', '🎭'], ['concert', 'Concerts (bands)', '🎸'], ['social', 'Quiz, talks & meetups', '🗣️'],
   ['cinema', 'Regular cinema', '🍿'], ['other', 'Other', '📌'],
 ];
-const EVENT_DAYS = 10;   // how far ahead to look
+const EVENT_DAYS = 10;      // how far ahead to look for events
+const WORKSHOP_DAYS = 45;   // workshops fill up and need booking, so they're shown further ahead
+const WORKSHOP_TYPES = ['food', 'craft'];
+// A source line is "web address | type": the type (optional) is what its events count as when their name doesn't say
+// (everything at Numma is a food workshop). A line starting with # is switched off.
+const EVENT_SOURCE_LINES = [
+  ['https:/' + '/www.numma.ro/events-cache.json', 'food'],
+  ['https:/' + '/alexandraconstantinescu.ro/wp-json/wc/store/v1/products?per_page=50&search=workshop', 'craft'],
+  ['https:/' + '/littleceramicstudio.com/wp-json/wc/store/v1/products?per_page=50&search=workshop', 'craft'],
+  ['https:/' + '/runoandka.com/en/collections/all.atom', 'craft'],
+  ['https:/' + '/irika.ro/blogs/noutati-si-evenimente', 'craft'],
+  ['https:/' + '/creativefoodlab.ro/sitemap.xml', 'food'],
+  ['https:/' + '/www.cluj360.ro/wp-json/wp/v2/posts?search=atelier&per_page=40&_fields=date,title,link,excerpt,content', 'workshop'],
+  ['https:/' + '/zilesinopti.ro/evenimente-cluj/', ''],
+  ['https:/' + '/www.iabilet.ro/bilete-in-cluj-napoca/', ''],
+  ['https:/' + '/www.eventbrite.com/d/romania--cluj-napoca/all-events/', ''],
+].map(x => x[1] ? x[0] + ' | ' + x[1] : x[0]);
+// onevent.ro answers 403 to every request from Google (2026-12-04), so it's kept switched off here; the Claude scout reads it.
+const EVENT_SOURCE_OFF = '# https:/' + '/www.onevent.ro/cluj/atelier/ | craft   (blocks Google: the Claude scout reads it)';
 const EVENT_DEFAULTS = {
   EventInterests: 'food, craft, classical, jazz, comedy, film, exhibition, fair, sport',
   EventHide: 'kids, hungarian',
   EventPicks: 10,
   EventEmailDay: 'Thu',
   EventEmailHour: 18,
-  // Split so the page builder never sees "//" (see tools/check-page.js); these are only read on the server anyway.
-  EventSources: ['https:/' + '/zilesinopti.ro/evenimente-cluj/', 'https:/' + '/www.onevent.ro/cluj/atelier/',
-    'https:/' + '/www.iabilet.ro/bilete-in-cluj-napoca/', 'https:/' + '/www.eventbrite.com/d/romania--cluj-napoca/all-events/'].join('\n'),
+  EventSources: EVENT_SOURCE_LINES.concat(EVENT_SOURCE_OFF).join('\n'),
 };
 const EVENT_SETTING_NOTES = {
   EventInterests: 'Event types you like (Events → ⚙️)', EventHide: 'kids, hungarian: events to leave out',
@@ -113,6 +129,162 @@ function evJsonLd_(html) {
   return out;
 }
 
+// A list of events as data (.json), like Numma's: [{ name, date, endDate, location, url, image, soldOut }], or { events: [...] }.
+// Times ending in Z are UTC and are turned into local time; sold-out ones are left out.
+function evJsonList_(text, toLocal) {
+  let d;
+  try { d = JSON.parse(text); } catch (e) { return []; }
+  const list = Array.isArray(d) ? d : [].concat((d && (d.events || d.items || d.data)) || []);
+  const when = v => { v = String(v || ''); if (/Z$|[+-]\d{2}:?\d{2}$/.test(v) && /T\d{2}:\d{2}/.test(v)) { const l = toLocal(new Date(v)); return [l.slice(0, 10), l.slice(11, 16)]; }
+    return [v.slice(0, 10), /T\d{2}:\d{2}/.test(v) && !/T00:00/.test(v) ? v.slice(11, 16) : '']; };
+  return list.filter(x => x && (x.name || x.title) && (x.date || x.startDate || x.start) && !x.soldOut).map(x => {
+    const s = when(x.date || x.startDate || x.start), e = when(x.endDate || x.end);
+    return { Title: evDecode_(x.name || x.title), Start: s[0], Time: s[1], End: e[0] > s[0] ? e[0] : '', Venue: evDecode_(x.location || x.venue || ''),
+             Link: String(x.url || x.link || ''), Category: '', Image: /^https?:/.test(x.image || '') ? String(x.image).slice(0, 500) : '' };
+  }).filter(e => /^\d{4}-\d{2}-\d{2}$/.test(e.Start));
+}
+
+// A shop's public product list (WooCommerce, …/wp-json/wc/store/v1/products), as small studios sell workshop places:
+// the date is either a "Session" option (2026-01-23 19:00) or in the name ("Workshop de ceramică sâmbătă, 12 decembrie ora 12:00").
+// Sold-out and undated products (gift cards) are left out.
+const RO_MONTHS_FULL = ['ianuarie', 'februarie', 'martie', 'aprilie', 'mai', 'iunie', 'iulie', 'august', 'septembrie', 'octombrie', 'noiembrie', 'decembrie'];
+// A Romanian date in text: "12 decembrie", "5 decembrie, 2026", "joi, 29 octombrie 2026" or "12.12.2026", and a time
+// after "ora", "orele", "de la" ("Ora: 13:00-15:00"). Without a year, a date over 60 days ago means next year.
+function evRoDate_(text, today) {
+  text = String(text);
+  const m = text.match(new RegExp('\\b(\\d{1,2})\\s+(' + RO_MONTHS_FULL.join('|') + ')(?:,?\\s+(\\d{4}))?', 'i'));
+  const n = text.match(/\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/);
+  let d;
+  if (m && (!n || text.indexOf(m[0]) < text.indexOf(n[0]))) {
+    const y = m[3] ? +m[3] : +today.slice(0, 4);
+    d = y + '-' + pad2_(RO_MONTHS_FULL.indexOf(m[2].toLowerCase()) + 1) + '-' + pad2_(m[1]);
+    if (!m[3] && d < evShift_(today, -60)) d = (y + 1) + d.slice(4);
+  } else if (n && +n[2] >= 1 && +n[2] <= 12) d = n[3] + '-' + pad2_(n[2]) + '-' + pad2_(n[1]);
+  else return null;
+  const t = text.match(/(?:\bora|\borele|\bde la)\s*:?\s*(\d{1,2})[:.](\d{2})/i);
+  return { day: d, time: t ? pad2_(t[1]) + ':' + t[2] : '' };
+}
+
+// A shop's product feed (Shopify: …/collections/all.atom), as Runo&Ka sells workshop places. Only dated products
+// (date in the name, "12.12.2026", or in the text, "Data: 5 decembrie, 2026"); gift cards and patterns have none.
+function evAtom_(text, today) {
+  const out = [];
+  String(text).split(/<entry[\s>]/).slice(1).forEach(x => {
+    const tag = t => { const m = x.match(new RegExp('<' + t + '[^>]*>([\\s\\S]*?)</' + t + '>')); return m ? m[1].replace(/^\s*<!\[CDATA\[|\]\]>\s*$/g, '') : ''; };
+    const title = evDecode_(tag('title')).trim(), type = evDecode_(tag('s:type')).trim();
+    const body = evDecode_(tag('summary') || tag('content')).replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
+    const link = (x.match(/<link[^>]*rel="alternate"[^>]*href="([^"]+)"/) || x.match(/<link[^>]*href="([^"]+)"/) || [])[1] || '';
+    if (!title || /gift|card cadou|voucher|tipar|pattern/i.test(type + ' ' + title)) return;
+    const when = evRoDate_(title, today) || evRoDate_(body.replace(/^.*?(Data|Date)\s*:/i, ''), today);
+    if (!when) return;
+    const price = (body.match(/Price:\s*([\d.,]+)/i) || [])[1];
+    const place = (body.match(/Loca[țţt]ie\s*:\s*(.+?)(?:\s+(?:Facilitator\w*|Participarea|Pre[țţ]\w*|Durata)\b|$)/i) || [])[1] || '';
+    const url = link.replace(/&amp;/g, '&');
+    out.push({ Title: title.replace(/\s*\|\s*\d{1,2}\.\d{1,2}\.20\d{2}\s*$/, ''), Start: when.day, Time: when.time, Venue: place.slice(0, 120), Link: url,
+               Price: price && +price > 0 ? +price + ' lei' : '', Category: /workshop|atelier|curs/i.test(type) ? 'atelier' : type,
+               _avail: /\/products\/[^/?#]+$/.test(url) ? url + '.js' : '' });   // the feed doesn't say "sold out"; the product's own data does
+  });
+  return out;
+}
+
+// An event calendar block on a shop page (Irika's blog: day, month, name, time, place, sign-up link). No year is shown.
+const RO_MONTHS_SHORT = ['ian', 'feb', 'mar', 'apr', 'mai', 'iun', 'iul', 'aug', 'sep', 'oct', 'noi', 'dec'];
+function evCalCards_(html, today, base) {
+  const out = [];
+  String(html).split(/class="event-calender-item"/).slice(1).forEach(x => {
+    const dm = x.match(/event-calender-date"[^>]*>\s*<span>\s*(\d{1,2})\s*<\/span>\s*<span>\s*([a-zăî]+)/i);
+    if (!dm) return;
+    const mi = RO_MONTHS_SHORT.indexOf(dm[2].toLowerCase().slice(0, 3));
+    if (mi < 0) return;
+    let d = today.slice(0, 4) + '-' + pad2_(mi + 1) + '-' + pad2_(dm[1]);
+    if (d < evShift_(today, -60)) d = (+today.slice(0, 4) + 1) + d.slice(4);
+    const head = evDecode_((x.match(/event-calender-heading"[^>]*>([\s\S]*?)<\//) || [])[1]).trim();
+    const desc = evDecode_((x.match(/event-calender-desc"[^>]*>([\s\S]*?)<\/div>/) || [])[1]).replace(/\s+/g, ' ').trim();
+    const time = (x.match(/event-timing[\s\S]*?(\d{1,2}:\d{2})/) || [])[1] || '';
+    const place = evDecode_((x.match(/event-location"[\s\S]*?<\/svg>([\s\S]*?)<\/(?:a|span|li)>/) || [])[1]).replace(/\s+/g, ' ').trim();
+    const href = (x.match(/class="button[^"]*"[^>]*href="([^"]+)"|href="([^"]+)"[^>]*class="button/) || []).slice(1).find(Boolean) || '';
+    if (!head) return;
+    out.push({ Title: [head, desc].filter(Boolean).join(': ').slice(0, 200), Start: d, Time: time ? time.padStart(5, '0') : '', Venue: place.slice(0, 120),
+               Link: /^https?:/.test(href) ? href : href ? base + href : '', Category: 'atelier' });
+  });
+  return out;
+}
+
+// A sitemap whose addresses carry the date (Creative Food Lab: …/workshops/atelier-de-paine-cu-maia-…-dec-9-2026-18-00).
+// The name comes from the address (no accents); a Romanian | Hungarian name keeps the Romanian part.
+const EV_SLUG_HU = /^(kovaszos|kenyer|muhely|fozomuhely|szezonalis|karacsonyi|adventi|kalendarium|fuszer\w*|grillez\w*|oszi|vakacios|tini|ajandek\w*|unnepi|tavaszi|nyari|teli)$/;
+function evSitemap_(xml, today) {
+  const months = RO_MONTHS_FULL.concat(RO_MONTHS_SHORT, ['sept']);
+  const out = [];
+  (String(xml).match(/<url>[\s\S]*?<\/url>|<loc>[^<]+<\/loc>/g) || []).forEach(l => {
+    const url = (l.match(/<loc>([^<]+)<\/loc>/) || [])[1].trim(), slug = decodeURIComponent(url.split('?')[0].replace(/\/$/, '').split('/').pop() || '');
+    const lm = (l.match(/<lastmod>(\d{4}-\d{2}-\d{2})/) || [])[1];
+    const ref = lm && lm < today ? lm : today;   // an address without a year: the year it was last changed
+    const w = slug.toLowerCase().split('-');
+    const mi = w.findIndex(x => months.includes(x));
+    if (mi < 0 || /cutie|calendar|voucher|gift|card|cadou/.test(slug)) return;
+    const mon = months.indexOf(w[mi]) % 12 + (w[mi] === 'sept' ? 8 : 0);
+    let day, i = mi + 1;
+    if (/^\d{1,2}$/.test(w[i] || '')) day = +w[i++]; else if (/^\d{1,2}$/.test(w[mi - 1] || '')) day = +w[mi - 1]; else return;
+    let year = /^20\d{2}$/.test(w[i] || '') ? +w[i++] : 0;
+    while (i < w.length && !/^\d/.test(w[i])) i++;                 // a weekday ("miercuri") before the time
+    const hh = /^\d{1,2}$/.test(w[i] || '') ? w[i] : '', mm = /^\d{1,2}$/.test(w[i + 1] || '') ? w[i + 1] : '';
+    let d = (year || +ref.slice(0, 4)) + '-' + pad2_(mon + 1) + '-' + pad2_(day);
+    if (!year && d < evShift_(ref, -60)) d = (+ref.slice(0, 4) + 1) + d.slice(4);
+    let words = w.slice(0, /^\d{1,2}$/.test(w[mi - 1] || '') ? mi - 1 : mi);
+    const hu = words.findIndex(x => EV_SLUG_HU.test(x));
+    if (hu >= 0 && hu < 2) return;                                  // a Hungarian-only entry (the Romanian one is listed too)
+    if (hu > 0) words = words.slice(0, hu);
+    while (words.length > 2 && words.indexOf(words[words.length - 1]) < words.length - 1) words.pop();   // "… babka … babka"
+    if (!words.length) return;
+    const title = words.join(' ').replace(/^./, c => c.toUpperCase());
+    out.push({ Title: title, Start: d, Time: hh ? pad2_(hh) + ':' + pad2_(mm || 0) : '', Venue: '', Link: url, Category: '' });
+  });
+  return out;
+}
+
+// A WordPress site's posts (…/wp-json/wp/v2/posts?search=atelier&_fields=title,link,excerpt,content), as cluj360.ro writes
+// about workshops (USAMV's bread classes, …). The event date is read from the title, then the text; undated posts are left out.
+function evWpPosts_(text, today) {
+  let list;
+  try { list = JSON.parse(text); } catch (e) { return []; }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  list.forEach(p => {
+    const title = evDecode_((p.title || {}).rendered || p.title || '').trim();
+    const ex = evDecode_((p.excerpt || {}).rendered || '').replace(/\s+/g, ' '), body = evDecode_((p.content || {}).rendered || '').replace(/\s+/g, ' ');
+    // the year comes from when the post was written ("31 iulie" in a July post is that July), and the event can't be before it
+    const ref = /^\d{4}-\d{2}-\d{2}/.test(p.date || '') ? String(p.date).slice(0, 10) : today;
+    const when = evRoDate_(title, ref) || evRoDate_(ex, ref) || evRoDate_(body.slice(0, 1500), ref);
+    if (!title || !when || when.day < evShift_(ref, -1)) return;
+    const time = when.time || ((ex + ' ' + body.slice(0, 1500)).match(/(?:\bora|\borele|\bde la)\s*:?\s*(\d{1,2})[:.](\d{2})/i) || []).slice(1, 3).join(':');
+    const place = (body.match(/\bla\s+((?:Sta[țţ]ia|Sala|Muzeul|Casa|Centrul|Facultatea|Biblioteca|Studio|Atelierul)[^.,;?!]{3,80})/) || [])[1] || '';
+    out.push({ Title: title.slice(0, 200), Start: when.day, Time: time && time.length >= 4 ? time.padStart(5, '0') : '', Venue: place.trim(),
+               Link: String(p.link || ''), Category: '' });
+  });
+  return out;
+}
+function evWoo_(text, today) {
+  let list;
+  try { list = JSON.parse(text); } catch (e) { return []; }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  list.forEach(p => {
+    if (!p || !p.name || p.is_in_stock === false || p.is_purchasable === false) return;
+    const name = evDecode_(p.name), pr = p.prices || {};
+    const price = pr.price ? (Number(pr.price) / Math.pow(10, Number(pr.currency_minor_unit) || 0)) + ' ' + (pr.currency_code === 'RON' ? 'lei' : pr.currency_code || '') : '';
+    const base = { Link: String(p.permalink || ''), Venue: '', Category: '', Price: price.trim(),
+      Image: String(((p.images || [])[0] || {}).src || '').slice(0, 500) };
+    const sessions = [];
+    (p.attributes || []).forEach(a => (a.terms || []).forEach(t => { const m = String(t.name).match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}:\d{2}))?/); if (m) sessions.push({ day: m[1], time: m[2] ? m[2].padStart(5, '0') : '' }); }));
+    const inName = evRoDate_(name, today);
+    if (!sessions.length && inName) sessions.push(inName);
+    const title = name.replace(new RegExp('[\\s,–-]*(luni|marți|marti|miercuri|joi|vineri|sâmbătă|sambata|duminică|duminica)?[\\s,]*\\d{1,2}\\s+(' + RO_MONTHS_FULL.join('|') + ')[\\s\\S]*$', 'i'), '').trim() || name;
+    sessions.forEach(s => out.push(Object.assign({ Title: title, Start: s.day, Time: s.time }, base)));
+  });
+  return out;
+}
+
 // Calendar feeds (.ics, Meetup group "events/ical"). Times in UTC (ending in Z) are turned into local time.
 function evIcal_(text, toLocal) {
   const out = [];
@@ -145,7 +317,7 @@ function evIcal_(text, toLocal) {
 
 // ---------- what kind of event is it ----------
 const EV_RULES = [
-  ['food', /\b(g[ăa]tit\w*|cooking|culinar\w*|p[âa]ine|bread|sourdough|maia|grill|bbq|barbecue|patiser\w*|cofet\w*|sushi|paste fresche|degustare|tasting|chef|buc[ăa]t[ăa]ri\w*|turt[ăa] dulce|gingerbread|f[őo]z[őo]\w*)\b/i, /eat ?& ?drink/i],
+  ['food', /\b(g[ăa]tit\w*|cooking|culinar\w*|p[âa]ine|bread|sourdough|maia|grill|bbq|barbecue|patiser\w*|cofet\w*|sushi|ramen|tacos|sarmale|kimchi|focaccia|babka|cocktail\w*|fermenta\w*|paste fresche|degustare|tasting|chef|buc[ăa]t[ăa]ri\w*|turt[ăa] dulce|gingerbread|f[őo]z[őo]\w*)\b/i, /eat ?& ?drink/i],
   ['craft', /\b(atelier\w*|workshop\w*|ceramic\w*|ol[ăa]rit|por[țţt]elan\w*|porcelain|tricot\w*|cro[șş]et\w*|crochet|knit\w*|coroni[țţ]\w*|wreath\w*|modelaj|handmade|lum[âa]n[ăa]ri|candle\w*|caligraf\w*|calligraph\w*|macrame|broder\w*|embroider\w*|linogravur\w*|bijuteri\w*|jewel\w*|decoupage|art ?& ?wine|pictur[ăa] pe|pictat|painting class|olari\w*|m[űu]hely\w*|sear[ăa] de crea[țţt]ie)\b/i, /^atelier$/i],
   ['classical', /(filarmonic\w*|\bopera\b|\boper[ăa]\b|balet\w*|ballet|simfonic\w*|symphon\w*|cvartet|quartet|recital|orchestr\w*|cameral[ăa]?|vivaldi|\bbach\b|mozart|beethoven|ceaikovski|tchaikovsky|chopin|sp[ăa]rg[ăa]torul de nuci|nutcracker|di[óo]t[öo]r[őo]|lacul lebedelor|swan lake|puccini|verdi|boema|boh[èe]me|\bcoral\w*|madrigal|colinde)/i, /oper[ăa]|balet|clasic/i],
   ['jazz', /(jazz|acustic|acoustic|blues|unplugged|listening session|swing|bossa|vinyl|vinil)/i, /vinyl|jazz/i],
@@ -188,26 +360,27 @@ function evNext_(e, today) {
   if (days.length) return days[0];
   return e.End && e.End >= today && e.Start <= today ? today : '';
 }
-// Picks for `role` (owner | partner): upcoming within EVENT_DAYS, liked by either of you, not skipped by `role`.
+// Picks for `role` (owner | partner): liked by either of you, not skipped by `role`; workshops (w) up to
+// WORKSHOP_DAYS ahead, as they need booking, other events up to EVENT_DAYS.
 function evPicks_(events, s, role, today) {
   const like = evInterests_(s), other = role === 'owner' ? 'partner' : 'owner';
   const mine = role === 'owner' ? 'MyStatus' : 'PartnerStatus';
-  const until = evShift_(today, EVENT_DAYS);
+  const until = evShift_(today, EVENT_DAYS), untilW = evShift_(today, WORKSHOP_DAYS);
   return events.map(e => {
-    const next = evNext_(e, today), m = like[role].includes(e.Type), o = like[other].includes(e.Type);
-    return { e, next, m, o, score: (m && o ? 4 : m ? 2 : o ? 1 : 0) + (e.Booking === 'yes' ? 0.5 : 0) };
-  }).filter(x => x.next && x.next <= until && x.e[mine] !== 'skip' && (x.score >= 1 || x.e.Source === 'manual' || x.e[mine] || x.e[mine === 'MyStatus' ? 'PartnerStatus' : 'MyStatus']))
+    const next = evNext_(e, today), m = like[role].includes(e.Type), o = like[other].includes(e.Type), w = WORKSHOP_TYPES.includes(e.Type);
+    return { e, next, m, o, w, score: (m && o ? 4 : m ? 2 : o ? 1 : 0) + (e.Booking === 'yes' ? 0.5 : 0) };
+  }).filter(x => x.next && x.next <= (x.w ? untilW : until) && x.e[mine] !== 'skip' && (x.score >= 1 || x.e.Source === 'manual' || x.e[mine] || x.e[mine === 'MyStatus' ? 'PartnerStatus' : 'MyStatus']))
     .sort((a, b) => b.score - a.score || (a.next < b.next ? -1 : a.next > b.next ? 1 : 0));
 }
-// The best n, at most 3 of one type while others are left (so a week with many workshops still shows a concert), by date.
+const evByDate_ = (a, b) => a.next < b.next ? -1 : a.next > b.next ? 1 : String(a.e.Time || '') < String(b.e.Time || '') ? -1 : 1;
+// The best n, at most 3 of one type while others are left (so a week with many concerts still shows a play), by date.
 // Events either of you already marked Going or Maybe always come along, on top of the n.
 function evTop_(picks, n) {
   const marked = x => ['going', 'maybe'].includes(x.e.MyStatus) || ['going', 'maybe'].includes(x.e.PartnerStatus);
   const rest = picks.filter(x => !marked(x)), chosen = [], per = {};
   rest.forEach(x => { if (chosen.length < n && (per[x.e.Type] || 0) < 3) { chosen.push(x); per[x.e.Type] = (per[x.e.Type] || 0) + 1; } });
   rest.forEach(x => { if (chosen.length < n && !chosen.includes(x)) chosen.push(x); });
-  return picks.filter(marked).concat(chosen)
-    .sort((a, b) => a.next < b.next ? -1 : a.next > b.next ? 1 : (a.e.Time || '') < (b.e.Time || '') ? -1 : 1);
+  return picks.filter(marked).concat(chosen).sort(evByDate_);
 }
 
 // ---------- the weekly run ----------
@@ -220,6 +393,11 @@ function evId_(s) {   // short, stable id (FNV-1a)
 }
 const evSourceName_ = url => String(url).replace(/^https?:\/\/(www\.|m\.)?/i, '').split(/[/?#]/)[0];
 function evReader_(url) {
+  if (/\/wp-json\/wc\/store\//i.test(url)) return 'woo';
+  if (/\/wp-json\/wp\/v2\/posts/i.test(url)) return 'wp';
+  if (/\.atom(\?|$)/i.test(url)) return 'atom';
+  if (/sitemap[^/]*\.xml(\?|$)/i.test(url)) return 'sitemap';
+  if (/\.json(\?|$)/i.test(url)) return 'json';
   if (/zilesinopti\.ro/i.test(url)) return 'zsn';
   if (/iabilet\.ro/i.test(url)) return 'iabilet';
   if (/\.ics(\?|$)|\/ical\/?(\?|$)/i.test(url)) return 'ical';
@@ -228,7 +406,7 @@ function evReader_(url) {
 
 // Group what the sites found: one row per event, the same show on several days gets those days in Days.
 function evMerge_(found, today) {
-  const until = evShift_(today, EVENT_DAYS), by = {};
+  const until = evShift_(today, WORKSHOP_DAYS), by = {};
   found.forEach(e => {
     if (!e.Title || !/^\d{4}-\d{2}-\d{2}$/.test(e.Start) || e.Start > until || (e.End || e.Start) < today) return;
     const k = evNorm_(e.Title);
@@ -252,16 +430,17 @@ function evMerge_(found, today) {
 function fetchEvents() {
   ensureEvents_();
   const s = settings_(), today = iso_(new Date());
-  const sources = String(s.EventSources || '').split(/\r?\n/).map(x => x.trim()).filter(x => x && !/^#/.test(x));
+  const sources = String(s.EventSources || '').split(/\r?\n/).map(x => x.trim()).filter(x => x && !/^#/.test(x))
+    .map(x => { const i = x.indexOf(' | '); return { url: (i < 0 ? x : x.slice(0, i)).trim(), hint: i < 0 ? '' : x.slice(i + 3).trim().split(/\s/)[0] }; });
   const reqs = [], meta = [];
   const head = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Mobile Safari/537.36',
                  'Accept-Language': 'ro-RO,ro;q=0.9,en;q=0.8' };
-  sources.forEach(url => {
-    const how = evReader_(url);
-    const pages = how === 'zsn' ? Array.from({ length: EVENT_DAYS + 1 }, (_, i) => evShift_(today, i)) : [''];
+  sources.forEach(src => {
+    const url = src.url, how = evReader_(url);
+    const pages = how === 'zsn' ? Array.from({ length: WORKSHOP_DAYS + 1 }, (_, i) => evShift_(today, i)) : [''];   // one page a day; past EVENT_DAYS only workshops are kept
     pages.forEach(day => {
       reqs.push({ url: day ? url + (url.includes('?') ? '&' : '?') + 'zi=' + day : url, muteHttpExceptions: true, followRedirects: true, headers: head });
-      meta.push({ url, how, day });
+      meta.push({ url, how, day, hint: src.hint });
     });
   });
   const res = reqs.length ? UrlFetchApp.fetchAll(reqs) : [];
@@ -271,19 +450,34 @@ function fetchEvents() {
     try {
       if (r.getResponseCode() >= 400) { h.err = 'The site answered ' + r.getResponseCode(); return; }
       const text = r.getContentText();
+      const local = d => Utilities.formatDate(d, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm");
       const list = m.how === 'zsn' ? evZsn_(text, m.day) : m.how === 'iabilet' ? evIabilet_(text, today)
-        : m.how === 'ical' ? evIcal_(text, d => Utilities.formatDate(d, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm")) : evJsonLd_(text);
-      list.forEach(e => { e.Source = h.name; e._src = m.url; });
+        : m.how === 'ical' ? evIcal_(text, local) : m.how === 'json' ? evJsonList_(text, local) : m.how === 'woo' ? evWoo_(text, today)
+        : m.how === 'wp' ? evWpPosts_(text, today) : m.how === 'atom' ? evAtom_(text, today) : m.how === 'sitemap' ? evSitemap_(text, today)
+        : evJsonLd_(text).concat(/event-calender-item/.test(text) ? evCalCards_(text, today, m.url.split('/').slice(0, 3).join('/')) : []);
+      list.forEach(e => { e.Source = h.name; e._src = m.url; e._hint = m.hint; });
       h.found += list.length;
       Array.prototype.push.apply(found, list);
     } catch (e) { h.err = String(e.message || e).slice(0, 120); }
   });
+  // Shop feed workshops coming up: ask each product whether places are left, and leave out the sold-out ones.
+  const check = found.filter(e => e._avail && e.Start >= today && e.Start <= evShift_(today, WORKSHOP_DAYS));
+  if (check.length) {
+    const ans = UrlFetchApp.fetchAll(check.map(e => ({ url: e._avail, muteHttpExceptions: true, followRedirects: true, headers: head })));
+    ans.forEach((r, i) => { try { if (r.getResponseCode() < 400 && JSON.parse(r.getContentText()).available === false) check[i]._soldOut = true; } catch (e) {} });
+    for (let i = found.length - 1; i >= 0; i--) if (found[i]._soldOut) found.splice(i, 1);
+  }
   const hide = evList_(s.EventHide === undefined ? EVENT_DEFAULTS.EventHide : s.EventHide);
   const like = evInterests_(s), wanted = new Set(like.owner.concat(like.partner));
+  const soon = evShift_(today, EVENT_DAYS);
   const keep = evMerge_(found, today).filter(e => {
     const k = evKind_(e);
-    e.Type = k.type;
-    return !(hide.includes('kids') && k.kids) && !(hide.includes('hungarian') && k.hu) && wanted.has(k.type);
+    // a workshop place's own list: what isn't clearly a workshop of the other kind counts as the place's kind
+    // "| workshop": only what reads as a food or craft workshop is kept (a news site's posts)
+    e.Type = e._hint && e._hint !== 'workshop' && !WORKSHOP_TYPES.includes(k.type) ? e._hint : k.type;
+    if (e._hint === 'workshop' && !WORKSHOP_TYPES.includes(e.Type)) return false;
+    return !(hide.includes('kids') && k.kids) && !(hide.includes('hungarian') && k.hu) && wanted.has(e.Type) &&
+      (WORKSHOP_TYPES.includes(e.Type) || e.Start <= soon);   // workshops: up to WORKSHOP_DAYS ahead; other events: EVENT_DAYS
   });
 
   const lock = LockService.getScriptLock();
@@ -338,30 +532,36 @@ function sendEventsEmail() {
   const n = Math.max(1, Number(s.EventPicks) || EVENT_DEFAULTS.EventPicks);
   [['owner', s.OwnerEmail, l.owner], ['partner', s.PartnerEmail, l.partner]].forEach(p => {
     if (!p[1]) return;
-    const picks = evPicks_(events, s, p[0], today), top = evTop_(picks, n);
-    if (!top.length) return;
-    MailApp.sendEmail({ to: p[1], subject: '🎟️ SelfMate: ' + top.length + ' event' + (top.length === 1 ? '' : 's') + ' for the next days',
-      htmlBody: evEmailHtml_(top, picks.length - top.length, p[0], s, p[2] + '&open=events') });
+    const picks = evPicks_(events, s, p[0], today);
+    const shops = picks.filter(x => x.w).sort(evByDate_), others = picks.filter(x => !x.w), top = evTop_(others, n);
+    if (!shops.length && !top.length) return;
+    const count = (k, word) => k ? k + ' ' + word + (k === 1 ? '' : 's') : '';
+    MailApp.sendEmail({ to: p[1], subject: '🧶 SelfMate: ' + [count(shops.length, 'workshop'), count(top.length, 'event')].filter(Boolean).join(' + '),
+      htmlBody: evEmailHtml_(shops, top, others.length - top.length, p[0], s, p[2] + '&open=events') });
   });
 }
-function evEmailHtml_(top, more, role, s, link) {
+// Workshops first (all of them, as places fill up), then the other picks for the next days.
+function evEmailHtml_(shops, top, more, role, s, link) {
   const type = id => EVENT_TYPES.find(t => t[0] === id) || EVENT_TYPES[EVENT_TYPES.length - 1];
   const esc = x => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const other = role === 'owner' ? s.PartnerName || 'your partner' : s.OwnerName || 'your partner';
   const day = iso => { const d = new Date(Date.UTC(+iso.slice(0, 4), iso.slice(5, 7) - 1, +iso.slice(8, 10)));
     return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]; };
-  const rows = top.map(x => {
+  const rows = list => '<table style="border-collapse:collapse">' + list.map(x => {
     const e = x.e, t = type(e.Type), who = x.m && x.o ? '👥 you both' : x.m ? '' : 'for ' + esc(other);
+    const going = ['going', 'maybe'].includes(e.MyStatus) || ['going', 'maybe'].includes(e.PartnerStatus) ? '✓ marked' : '';
     const name = /^https?:\/\//.test(e.Link || '') ? '<a href="' + esc(e.Link) + '" style="color:#2f6b3a">' + esc(e.Title) + '</a>' : esc(e.Title);
     return '<tr><td style="padding:6px 10px 6px 0;vertical-align:top;white-space:nowrap;color:#555">' + day(x.next) + (e.Time ? '<br>' + esc(e.Time) : '') + '</td>' +
       '<td style="padding:6px 0;vertical-align:top">' + t[2] + ' <b>' + name + '</b><br><span style="color:#666;font-size:13px">' +
-      [esc(e.Venue), e.Price ? esc(e.Price) : '', e.Booking === 'yes' ? 'book ahead' : '', who].filter(Boolean).join(' · ') + '</span></td></tr>';
-  }).join('');
-  return '<div style="font-family:sans-serif;line-height:1.45;max-width:560px"><h2 style="margin:0 0 4px">🎟️ Events for the next days</h2>' +
-    '<p style="margin:0 0 12px;color:#555">Picked from what you and ' + esc(other) + ' like. Mark Going, Maybe or Skip in the app.</p>' +
-    '<table style="border-collapse:collapse">' + rows + '</table>' +
+      [esc(e.Venue), e.Price ? esc(e.Price) : '', e.Booking === 'yes' && e.Booked !== 'yes' ? 'book ahead' : '', who, going].filter(Boolean).join(' · ') + '</span></td></tr>';
+  }).join('') + '</table>';
+  const h = (t, sub) => '<h2 style="margin:18px 0 4px">' + t + '</h2>' + (sub ? '<p style="margin:0 0 8px;color:#555">' + sub + '</p>' : '');
+  return '<div style="font-family:sans-serif;line-height:1.45;max-width:560px">' +
+    (shops.length ? h('🧶 Workshops', 'The next ' + Math.round(WORKSHOP_DAYS / 7) + ' weeks. Places fill up, so book early.') + rows(shops) : '') +
+    (top.length ? h('🎟️ Events for the next days', 'Picked from what you and ' + esc(other) + ' like.') + rows(top) : '') +
     (more > 0 ? '<p style="color:#555">' + more + ' more in the app.</p>' : '') +
-    '<p><a href="' + esc(link) + '" style="background:#2f6b3a;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none">Open Events in SelfMate</a></p></div>';
+    '<p style="color:#555">Mark Going, Maybe or Skip in the app.</p>' +
+    '<p><a href="' + esc(link) + '" style="background:#2f6b3a;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none">Open in SelfMate</a></p></div>';
 }
 
 // ---------- set-up and app actions ----------
@@ -370,6 +570,22 @@ function ensureEvents_() {
   if (!sheet_('Events')) ensureTabs_(ss_());
   const s = settings_();
   Object.keys(EVENT_DEFAULTS).forEach(k => { if (s[k] === undefined) append_('Settings', { Key: k, Value: EVENT_DEFAULTS[k], Notes: EVENT_SETTING_NOTES[k] || '' }); });
+}
+// Once, for a sheet set up before the workshop places were read directly: add the new sites to your list (what you
+// switched off stays off), switch off onevent.ro (it blocks Google; the scout reads it) and make sure workshops are on.
+function evUpgradeSources_() {
+  const s = settings_(), lines = String(s.EventSources || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const addr = x => x.replace(/^#\s*/, '').split(' | ')[0].trim();
+  const have = new Set(lines.map(addr));
+  const out = lines.map(x => /onevent\.ro/.test(x) && !/^#/.test(x) ? EVENT_SOURCE_OFF : x);
+  EVENT_SOURCE_LINES.filter(x => !have.has(addr(x))).reverse().forEach(x => out.unshift(x));   // workshop places first
+  if (!out.some(x => /onevent\.ro/.test(x))) out.push(EVENT_SOURCE_OFF);
+  setSetting_('EventSources', out.join('\n'));
+  if (s.EventInterests !== undefined) {
+    const like = evList_(s.EventInterests);
+    WORKSHOP_TYPES.filter(t => !like.includes(t)).forEach(t => like.unshift(t));
+    setSetting_('EventInterests', like.join(', '));
+  }
 }
 function eventTriggers_() {
   ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'weeklyEvents') ScriptApp.deleteTrigger(t); });
