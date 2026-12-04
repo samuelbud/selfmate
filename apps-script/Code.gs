@@ -12,6 +12,7 @@
  *   resetPartnerLink()  make a new partner link (the old one stops working)
  *   syncCalendar()      push all dates to Google Calendar now
  *   sendWeeklySummary() send the Sunday email now (to test it)
+ *   fetchEvents()       read the event sites now (Events.gs); weeklyEvents() also sends the events email
  */
 
 // ---------- Sheet structure ----------
@@ -71,6 +72,11 @@ const TABS = {
   // Labels comma separated. Pinned / Shared: yes or empty (Shared = the other person sees and edits it too). Status: empty | archived | bin.
   // Created / Changed: filled in by the app (a time as a number).
   Notes:        ['Id', 'Title', 'Kind', 'Body', 'Color', 'Labels', 'Pinned', 'Due', 'Status', 'Shared', 'Owner', 'Created', 'Changed'],
+  // Events found by the weekly run (Events.gs) or added by hand (Source = manual). Shared by both of you.
+  // Id = made by the app, don't change it. Days = the chosen days when it's on a few days (comma separated); End = last day of a from–to.
+  // Type = an id from EVENT_TYPES (food, craft, jazz…). Booking = yes when it needs a ticket or sign-up.
+  // MyStatus = the owner's choice, PartnerStatus = the partner's: going | maybe | skip (empty = not decided). Booked = yes.
+  Events:       ['Id', 'Title', 'Start', 'Time', 'End', 'Days', 'Venue', 'Link', 'Price', 'Type', 'Source', 'Added', 'Booking', 'MyStatus', 'PartnerStatus', 'Booked', 'Image', 'Notes'],
 };
 // Home-screen / browser icon (Microsoft Fluent 3D emoji "Seedling", free to use under the MIT licence)
 const ICON_URL = 'https://cdn.jsdelivr.net/gh/microsoft/fluentui-emoji@main/assets/Seedling/3D/seedling_3d.png';
@@ -78,12 +84,12 @@ const PRIVATE_TABS =['Invoices', 'SrlMonths', 'SrlCosts'];
 const HOBBY_TABS = ['Projects', 'Tasks', 'Items', 'ProjectLog'];   // personal: each row belongs to one person
 const PERSONAL_TABS = HOBBY_TABS.concat(['Countries', 'Wishlist', 'Mood', 'Medicines', 'Measures', 'HealthLog']);
 const OWN_ONLY_TABS = ['Wishlist', 'Mood', 'Medicines', 'Measures', 'HealthLog'];   // never shown to the other person, not even while sharing   // rows with an Owner: each link sees and changes only its own
-const EDITABLE_TABS = ['Dates', 'Transactions', 'Goals', 'Categories', 'Rules', 'Trips', 'TripItems', 'Balances', 'Lines', 'Recipes', 'Ideas', 'Places'].concat(PRIVATE_TABS, PERSONAL_TABS);
-const DELETABLE_TABS = ['Goals', 'Balances', 'ProjectLog', 'Countries', 'TripItems', 'Lines', 'Recipes', 'Ideas', 'Places', 'Dates'].concat(OWN_ONLY_TABS);   // rows you can remove from the app (everything else: delete in the Sheet)
+const EDITABLE_TABS = ['Dates', 'Transactions', 'Goals', 'Categories', 'Rules', 'Trips', 'TripItems', 'Balances', 'Lines', 'Recipes', 'Ideas', 'Places', 'Events'].concat(PRIVATE_TABS, PERSONAL_TABS);
+const DELETABLE_TABS = ['Goals', 'Balances', 'ProjectLog', 'Countries', 'TripItems', 'Lines', 'Recipes', 'Ideas', 'Places', 'Dates', 'Events'].concat(OWN_ONLY_TABS);   // rows you can remove from the app (everything else: delete in the Sheet)
 const BIG_PROJECT_TOOLS = 'time,money,journal,distance,tasks,parts';
 const DATE_COLS = ['Due', 'LastDone', 'Date', 'Started', 'PaidOn', 'Start', 'End', 'Updated', 'Added', 'WaitUntil', 'Decided', 'StockDate', 'TriedOn', 'DoneOn', 'BeenOn'];   // Dates → End is a date too, but its name is shared with Trips (already a date column)
 // The partner may change only their own evening-reminder settings and the categories of the shared recipe and idea lists.
-const PARTNER_SETTINGS = ['PartnerMoodTime', 'PartnerMoodPush', 'PartnerMoodTags', 'PartnerMoodTagsTidy', 'RecipeCategories', 'IdeaCategories', 'PlaceCategories'];
+const PARTNER_SETTINGS = ['PartnerMoodTime', 'PartnerMoodPush', 'PartnerMoodTags', 'PartnerMoodTagsTidy', 'RecipeCategories', 'IdeaCategories', 'PlaceCategories', 'PartnerEventInterests'];
 // What identifies a row, per tab. Rows are addressed by their Sheet row number, which shifts when a row above is
 // deleted; before changing a row the server checks these columns still match what the phone saw (see rowFor_).
 const ROW_KEYS = {
@@ -93,6 +99,7 @@ const ROW_KEYS = {
   Items: ['Project', 'Item'], ProjectLog: ['Date', 'Project', 'Type', 'Note'], Countries: ['Country', 'Owner'],
   Wishlist: ['Item', 'Added'], Mood: ['Date', 'Owner'], Medicines: ['Name', 'Owner'], Measures: ['Date', 'Kind', 'Value'],
   HealthLog: ['Date', 'Title'], Lines: ['Line'], Recipes: ['Recipe', 'Added'], Ideas: ['Idea', 'Added'], Places: ['Place', 'Added'],
+  Events: ['Id'],
 };
 
 // ---------- Starter data (edit freely in the Sheet afterwards) ----------
@@ -333,7 +340,7 @@ function imports_() {
 }
 
 function upgrade_() {
-  if (prop_('SCHEMA') === '9g' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
+  if (prop_('SCHEMA') === '9h' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -408,6 +415,14 @@ function upgrade_() {
       ensureTabs_(ss_());
       if (settings_().PlaceCategories === undefined) setSetting_('PlaceCategories', 'City break, Beach, Nature, Road trip, Food');
       setProp_('SCHEMA', '9g');
+    }
+    if (prop_('SCHEMA') < '9h') {         // events finder (Events.gs): the Events tab, its settings, the weekly run
+      ensureTabs_(ss_());
+      const sh = sheet_('Events'), head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+      ['Time', 'Days', 'Id'].forEach(c => { const j = head.indexOf(c); if (j >= 0) sh.getRange(1, j + 1, sh.getMaxRows(), 1).setNumberFormat('@'); });
+      ensureEvents_();
+      eventTriggers_();
+      setProp_('SCHEMA', '9h');
     }
     imports_().filter(h => !prop_('IMPORTED_' + h.id)).forEach(h => {
       appendRows_('Transactions', h.transactions);
@@ -640,6 +655,8 @@ function installTriggers_() {
   });
   ScriptApp.newTrigger('syncCalendar').timeBased().everyDays(1).atHour(6).create();
   ScriptApp.newTrigger('sendWeeklySummary').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(9).create();
+  ensureEvents_();
+  eventTriggers_();
 }
 
 // ---------- API called by the phone app ----------
@@ -661,6 +678,10 @@ function api(key, action, data) {
   if (action === 'getData') return Object.assign(getData_(who), { sessionUntil: Number(prop_('S_' + data._s).split('|')[1]) });
   if (action === 'photos') return photos_(who, data.ids || []);   // read-only: no lock needed
   if (action === 'peek') return peek_(data.url);                    // reads a shop page, changes nothing
+  if (action === 'fetchEvents') {                                   // reads the event sites (slow), then locks only while writing
+    if (who.role !== 'owner') throw new Error('Only the owner can do this');
+    return fetchEvents();
+  }
   if (action === 'pushTest') return { sent: pushTo_(who.role), devices: subsOf_(who.role).length };
   if (action === 'pushReg') return pushAnswer_(who, { push: ['key', 'sub', 'unsub'].includes(data.what) ? data.what : '', sub: data.sub });   // turning notifications on or off, asked through the open app
 
@@ -698,7 +719,9 @@ function api(key, action, data) {
         if (who.role !== 'owner' && !PARTNER_SETTINGS.includes(data.key)) throw new Error('Only the owner can change this');
         setSetting_(data.key, data.value);
         if (/^MealVouchers/.test(data.key)) setProp_('ENSURED', '');   // add any new voucher months on the next open
+        if (/^EventEmail(Day|Hour)$/.test(data.key)) eventTriggers_();   // the weekly events email moves to the new time
         return true;
+      case 'eventStatus': return eventStatus_(who, data.id, data.status || '');
       case 'share':
         if (who.role !== 'owner') throw new Error('Only the owner can share');
         PropertiesService.getScriptProperties().setProperty('PRIVATE_UNTIL', String(Date.now() + (data.minutes || 60) * 60000));
@@ -1043,6 +1066,9 @@ function getData_(who) {
   out.recipes = read_('Recipes');   // shared: both of you see and change the same list
   out.ideas = read_('Ideas');       // shared, like recipes
   out.places = read_('Places');     // shared, like recipes
+  out.events = eventsFor_(iso_(new Date()));   // shared: each of you marks your own Going / Maybe / Skip
+  out.eventTypes = EVENT_TYPES;
+  if (who.role === 'owner') out.eventsInfo = eventsInfo_();
   out.push = Object.assign({ devices: subsOf_(who.role).length, last: pushLast_(who.role), log: pushLog_(who.role) }, moodPrefs_(who.role, s));
   return out;
 }

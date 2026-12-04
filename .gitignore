@@ -13,6 +13,7 @@
 !apps-script/
 !apps-script/Code.gs
 !apps-script/Push.gs
+!apps-script/Events.gs
 !apps-script/Index.html
 !apps-script/appsscript.json
 !apps-script/Config.example.txt
