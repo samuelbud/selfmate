@@ -716,31 +716,25 @@ function monthPlan() {
 }
 const spendTx = t => ron(t) && +t.Amount < 0 && ['flex', 'fixed', 'pot'].includes(catOf(t.Category).Type);
 const monthKey = back => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - (back || 0)); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
-function catSpend(month) { // { category: lei spent } for one month
+// A payment linked to a trip counts under that trip in Money, not under its category, so a trip doesn't make "Going out" look
+// like a wild month. Its category shows on the trip's own page. (A link to a trip that no longer exists counts as none.)
+const onTrip = t => !!t.Trip && (D.trips || []).some(x => x.Trip === t.Trip);
+function tripSpend(month) { // { trip: lei spent } for one month
   const o = {};
-  D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(month)).forEach(t => o[t.Category] = (o[t.Category] || 0) - t.Amount);
+  D.transactions.filter(t => spendTx(t) && onTrip(t) && String(t.Date).startsWith(month)).forEach(t => o[t.Trip] = (o[t.Trip] || 0) - t.Amount);
+  return o;
+}
+function catSpend(month) { // { category: lei spent } for one month, without trips
+  const o = {};
+  D.transactions.filter(t => spendTx(t) && !onTrip(t) && String(t.Date).startsWith(month)).forEach(t => o[t.Category] = (o[t.Category] || 0) - t.Amount);
   return o;
 }
 const prevMonth = m => { const d = new Date(m + '-01T00:00:00'); d.setMonth(d.getMonth() - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 const monthName = (m, opt) => new Date(m + '-01T00:00:00').toLocaleDateString('en-GB', opt || { month: 'short' });
-function catRows(limit, month) {
-  month = month || monthKey(0);
-  const now = catSpend(month), prev = catSpend(prevMonth(month));
-  const rows = Object.keys(now).map(c => ({ c, v: now[c], p: prev[c] || 0, t: +catOf(c).MonthlyTarget || 0 })).sort((a, b) => b.v - a.v);
-  if (!rows.length) return '<p class="muted">No spending recorded for this month yet. Import a statement or quick-add.</p>';
-  const max = rows[0].v;
-  return rows.slice(0, limit || rows.length).map(r => {
-    const over = r.t && r.v > r.t, pct = r.t ? r.v / r.t * 100 : r.v / max * 100;
-    const diff = r.p ? Math.round((r.v - r.p) / r.p * 100) : null;
-    return `<div class="barrow" onclick="catModal('${esc(r.c).replace(/'/g, "\\'")}')" style="cursor:pointer"><div class="top">
-      <span>${catOf(r.c).Emoji} ${esc(r.c)}</span><span><b>${lei(r.v)}</b>${r.t ? `<span class="muted"> / ${lei(r.t)}</span>` : ''}</span></div>
-      ${bar(pct, over ? 'var(--bad)' : r.t ? 'var(--good)' : 'var(--accent)')}
-      ${diff !== null ? `<div class="small muted" style="margin-top:2px">${diff > 0 ? '▲' : '▼'} ${Math.abs(diff)}% vs last month (${lei(r.p)})</div>` : ''}</div>`;
-  }).join('');
-}
 function catModal(cat) {
   const c = catOf(cat), m = SEG.month || monthKey(0);
-  const tx = D.transactions.filter(t => t.Category === cat && String(t.Date).startsWith(m)).sort((a, b) => a.Date < b.Date ? 1 : -1);
+  const mine = D.transactions.filter(t => t.Category === cat && String(t.Date).startsWith(m)), away = mine.filter(onTrip);
+  const tx = mine.filter(t => !onTrip(t)).sort((a, b) => a.Date < b.Date ? 1 : -1);
   const hist = [];
   for (let i = 0, k = m; i < 6; i++, k = prevMonth(k)) hist.unshift({ m: k, v: catSpend(k)[cat] || 0 });
   const hmax = Math.max(1, ...hist.map(h => h.v));
@@ -752,7 +746,9 @@ function catModal(cat) {
       <button class="btn" onclick="upd('Categories',${c._row},{MonthlyTarget:+val('cg')||0},'Saved ✓')">Save</button></div>` : ''}
     <h2>${monthName(m, { month: 'long', year: 'numeric' })}, ${tx.length} transaction${tx.length === 1 ? '' : 's'}</h2>
     ${tx.map(t => `<div class="row" onclick="txModal(${t._row})"><div class="grow"><div>${esc(t.Merchant || t.Note)}</div>
-      <div class="muted small">${fmt(t.Date)}, ${esc(t.Account)}</div></div><b>${(+t.Amount).toLocaleString('ro-RO')}</b></div>`).join('') || '<p class="muted">None yet.</p>'}`);
+      <div class="muted small">${fmt(t.Date)}, ${esc(t.Account)}</div></div><b>${(+t.Amount).toLocaleString('ro-RO')}</b></div>`).join('') || '<p class="muted">None yet.</p>'}
+    ${[...new Set(away.map(t => t.Trip))].map(n => `<div class="row" onclick="closeModal();go('trips','${tq({ Trip: n })}')"><span class="emo">✈️</span><div class="grow"><div>${esc(n)}</div>
+      <div class="muted small">Counted under the trip, not here</div></div><b>${lei(-sum(away.filter(t => t.Trip === n), t => t.Amount))}</b></div>`).join('')}`);
 }
 
 // ---------- TODAY: the garden ----------
@@ -1015,7 +1011,8 @@ function billsLine() {
 // Categories as colour blocks, sized by how much went into each.
 function catBlocks(month, limit) {
   const now = catSpend(month), prev = catSpend(prevMonth(month));
-  let rows = Object.keys(now).map(c => ({ c, v: now[c], p: prev[c] || 0, t: +catOf(c).MonthlyTarget || 0 })).sort((a, b) => b.v - a.v);
+  let rows = Object.keys(now).map(c => ({ c, v: now[c], p: prev[c] || 0, t: +catOf(c).MonthlyTarget || 0 }))
+    .concat(Object.entries(tripSpend(month)).map(([c, v]) => ({ c, v, trip: D.trips.find(x => x.Trip === c) }))).sort((a, b) => b.v - a.v);
   if (!rows.length) return '<p class="muted">No spending recorded for this month yet. Import a statement or quick-add.</p>';
   if (limit && rows.length > limit) {
     const rest = rows.slice(limit - 1);
@@ -1026,6 +1023,8 @@ function catBlocks(month, limit) {
     // size follows the share; small items never stretch to fill a row, so a big block always means big money
     const share = r.v / total, basis = Math.max(28, Math.min(100, share * 170)), grow = share >= .08 ? r.v : 0;
     if (r.more) return `<button class="blk" style="flex:${grow} 1 ${basis}%;background:var(--line)" onclick="SEG.money='cat';go('money')"><span>${r.more} more</span><b>${lei(r.v)}</b><small>tap to see all</small></button>`;
+    if (r.trip) return `<button class="blk" style="flex:${grow} 1 ${basis}%;background:${BLOCKS[i % BLOCKS.length]}" onclick="go('trips','${tq(r.trip)}')">
+      <span>${esc(r.trip.Emoji || '✈️')} ${esc(r.c)}</span><b>${lei(r.v)}</b><small>trip, tap for what it went on</small></button>`;
     const diff = r.p ? Math.round((r.v - r.p) / r.p * 100) : null;
     const note = r.t ? `guide ${lei(r.t)}` : diff !== null ? `${diff > 0 ? '+' : ''}${diff}% vs last month` : '';
     return `<button class="blk ${r.t && r.v > r.t ? 'over' : ''}" style="flex:${grow} 1 ${basis}%;background:${BLOCKS[i % BLOCKS.length]}" onclick="catModal('${esc(r.c).replace(/'/g, "\\'")}')">
@@ -1193,7 +1192,7 @@ function viewMoney() {
   const month = SEG.month || monthKey(0), year = month.slice(0, 4);
   const thisMonth = D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(month));
   const groups = {};
-  thisMonth.forEach(t => { const g = catOf(t.Category).Group; groups[g] = (groups[g] || 0) - t.Amount; });
+  thisMonth.forEach(t => { const g = onTrip(t) ? '✈️ Trips' : catOf(t.Category).Group; groups[g] = (groups[g] || 0) - t.Amount; });
   const gs = Object.entries(groups).sort((a, b) => b[1] - a[1]), max = gs.length ? gs[0][1] : 1, total = sum(gs, g => g[1]);
   const months = Array.from({ length: 12 }, (_, i) => year + '-' + String(i + 1).padStart(2, '0'));
   const mt = months.map(m => -sum(D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(m)), t => t.Amount));
@@ -1201,17 +1200,18 @@ function viewMoney() {
   const years = [...new Set(D.transactions.map(t => String(t.Date).slice(0, 4)).concat([monthKey(0).slice(0, 4)]))].filter(Boolean).sort();
   const recent = D.transactions.slice().sort((a, b) => a.Date < b.Date ? 1 : -1).slice(0, 20);
   const prevTotal = -sum(D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(prevMonth(month))), t => t.Amount);
-  const diff = total - prevTotal;
+  const diff = total - prevTotal, trips = sum(Object.values(tripSpend(month)), x => x);
   return `
     <div class="label">${monthName(month, { month: 'long', year: 'numeric' })}</div>
     <h1>${lei(total)} spent</h1>
     ${prevTotal ? `<p class="muted" style="margin:4px 0 0">That is ${lei(Math.abs(diff))} ${diff <= 0 ? 'less' : 'more'} than ${monthName(prevMonth(month), { month: 'long' })}.</p>` : ''}
+    ${trips ? `<p class="muted" style="margin:2px 0 0">✈️ ${lei(trips)} on trips, ${lei(total - trips)} without them.</p>` : ''}
     ${month === monthKey(0) ? planCard() : ''}
     ${uns.length ? `<h2>❓ Help me sort (${uns.length})</h2>${uns.slice(0, 5).map(unsortedCard).join('')}
       ${uns.length > 5 ? `<p class="muted small">${uns.length - 5} more after these. Each answer teaches SelfMate a rule.</p>` : ''}` : ''}
     <h2>Where it went</h2>
     <div class="seg">${[['cat', 'By category'], ['group', 'By group']].map(x => `<button class="${x[0] === (SEG.money || 'cat') ? 'on' : ''}" onclick="SEG.money='${x[0]}';render()">${x[1]}</button>`).join('')}</div>
-    <div>${(SEG.money || 'cat') === 'cat' ? catBlocks(month) + '<p class="muted small">Bigger block, more money. Tap one for its history, transactions and a monthly guide amount.</p>'
+    <div>${(SEG.money || 'cat') === 'cat' ? catBlocks(month) + '<p class="muted small">Bigger block, more money. Tap one for its history, transactions and a monthly guide amount. A trip is one block: tap it to see what it went on.</p>'
       : gs.length ? '<div class="card">' + gs.map((g, i) => `<div class="barrow"><div class="top"><span>${esc(g[0])}</span><b>${lei(g[1])}</b></div>
       ${bar(g[1] / max * 100, GROUP_COLORS[i % GROUP_COLORS.length])}</div>`).join('') + '</div>' : '<p class="muted">No spending yet this month.</p>'}</div>
     <div class="btns" style="margin-top:14px"><button class="btn" onclick="quickAdd()">+ Quick add</button><button class="btn ghost" onclick="importModal()">⬆ Import statement</button></div>
@@ -2592,7 +2592,7 @@ function runAsk() {
   const ent = o => Object.entries(o).sort((a, b) => b[1] - a[1]);
   const months = Object.keys(r.byMonth).sort(), mmax = Math.max(1, ...Object.values(r.byMonth));
   out.innerHTML = `<p class="spend" style="margin-top:14px">${r.income ? 'You received' : 'You spent'} <b>${lei(r.total)}</b> ${r.income ? 'as' : 'on'} ${esc(r.label)}, ${esc(r.p.label)}.</p>
-    <p class="muted small">${r.rows.length} transaction${r.rows.length === 1 ? '' : 's'}${months.length > 1 ? `, about ${lei(r.total / months.length)} a month` : ''}. Cash paid outside the bank is not included.</p>
+    <p class="muted small">${r.rows.length} transaction${r.rows.length === 1 ? '' : 's'}${months.length > 1 ? `, about ${lei(r.total / months.length)} a month` : ''}. ${!r.income && r.rows.some(onTrip) ? lei(-sum(r.rows.filter(onTrip), t => t.Amount)) + ' of it was on trips. ' : ''}Cash paid outside the bank is not included.</p>
     ${Object.keys(r.byCat).length > 1 ? `<div class="card">${ent(r.byCat).map(([c, v]) => `<div class="barrow"><div class="top"><span>${catOf(c).Emoji} ${esc(c)}</span><b>${lei(v)}</b></div>${bar(v / r.total * 100)}</div>`).join('')}</div>` : ''}
     ${months.length > 1 ? `<div class="card"><div class="cols">${months.slice(-12).map(m => `<div><b style="height:${r.byMonth[m] / mmax * 90}px"></b>${monthName(m).slice(0, 3)}</div>`).join('')}</div></div>` : ''}
     ${ent(r.byMerchant).length > 1 ? `<h2>Where</h2><div class="card">${ent(r.byMerchant).slice(0, 6).map(([m, v]) => `<div class="barrow"><div class="top"><span>${esc(m)}</span><b>${lei(v)}</b></div></div>`).join('')}</div>` : ''}
@@ -2725,20 +2725,20 @@ function insights() {
            'Book the next trip only when the pot covers it. Waiting a little is the cheapest discount.'], ask: 'travel last 12 months' });
   // 2. fastest-growing category (last 3 months vs the 3 before)
   const a6 = lastMonths(6), recent = a6.slice(3), before = a6.slice(0, 3);
-  const catTotal = (ms, c) => -sum(D.transactions.filter(t => spendTx(t) && t.Category === c && ms.some(m => t.Date.startsWith(m))), t => t.Amount);
+  const catTotal = (ms, c) => -sum(D.transactions.filter(t => spendTx(t) && !onTrip(t) && t.Category === c && ms.some(m => t.Date.startsWith(m))), t => t.Amount);
   const grow = D.categories.filter(c => ['flex', 'fixed'].includes(c.Type) && !(c.Tag === 'travel' && out.length)).map(c => ({ c: c.Category, r: catTotal(recent, c.Category), b: catTotal(before, c.Category) }))
     .filter(x => x.r - x.b > 300 && x.b > 0).sort((x, y) => (y.r - y.b) - (x.r - x.b))[0];
   if (grow) out.push({ score: 70, emoji: '📈', title: `${grow.c} is growing`,
-    body: `${lei(grow.r)} in the last 3 months, up from ${lei(grow.b)} in the 3 months before (+${Math.round((grow.r - grow.b) / grow.b * 100)}%).`,
+    body: `${lei(grow.r)} in the last 3 months without trips, up from ${lei(grow.b)} in the 3 months before (+${Math.round((grow.r - grow.b) / grow.b * 100)}%).`,
     tips: [`Tap "See the numbers" and look for the 2 or 3 biggest items. Growth usually comes from a few, not from everything.`,
            `If it is planned (a treatment, a renovation), fine: just give it a monthly guide so it stays visible.`,
            `Set a monthly guide for ${grow.c} in Customise. Seeing the number is often enough to bend the curve.`], ask: grow.c.toLowerCase() + ' last 6 months' });
   // 3. small daily habits, yearly
   // the treat bought most often (usually coffee) gives the "one a week" example
-  const treats = treatCats.map(c => ({ c, v: spendOf(t => t.Category === c), n: tx.filter(t => t.Category === c && +t.Amount < 0).length })).filter(x => x.v > 0);
+  const treats = treatCats.map(c => ({ c, v: spendOf(t => t.Category === c && !onTrip(t)), n: tx.filter(t => t.Category === c && !onTrip(t) && +t.Amount < 0).length })).filter(x => x.v > 0);
   const treatSum = sum(treats, x => x.v), often = treats.slice().sort((a, b) => b.n - a.n)[0], cup = often && often.n ? often.v / often.n : 0;
   if (treatSum > 1500) out.push({ score: 55, emoji: '☕', title: `${treats.map(x => x.c).join(' and ')}: ${lei(treatSum)} a year`,
-    body: `${treats.map(x => `${x.c} ${lei(x.v)}`).join(', ')} in 12 months, about ${lei(treatSum / 52)} a week. Small amounts add up quietly.`,
+    body: `${treats.map(x => `${x.c} ${lei(x.v)}`).join(', ')} in 12 months without trips, about ${lei(treatSum / 52)} a week. Small amounts add up quietly.`,
     tips: [`Keep the ones you love. One ${often.c.toLowerCase()} payment is about ${lei(cup)} on average; skipping one routine purchase a week is about ${lei(cup * 52)} a year.`,
            'Plan 2 eating-out evenings a week together on Sunday, so the rest are a choice, not a default.',
            'Move what you save into a goal you care about (the travel fund), so it does not just disappear into other spending.'], ask: often.c.toLowerCase() + ' last 12 months' });
