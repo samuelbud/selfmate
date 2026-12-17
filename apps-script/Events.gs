@@ -426,8 +426,25 @@ function evMerge_(found, today) {
   });
 }
 
+// Fetch all at once; if one site breaks the connection (fetchAll then fails for all), fetch each on its own so the
+// others still come through and the broken one gets its own error ({ error } in its place).
+function evFetchAll_(reqs) {
+  if (!reqs.length) return [];
+  try { return UrlFetchApp.fetchAll(reqs); } catch (e) {
+    return reqs.map(q => { try { return UrlFetchApp.fetch(q.url, q); } catch (e2) { return { error: String(e2.message || e2).replace(/^Exception:\s*/, '').slice(0, 120) }; } });
+  }
+}
+
 // Read the sites, keep what matches, tidy old rows. Returns what happened per site (also shown in the app).
+// If the run fails anyway, the screen says so (Last look: … ⚠️ and why) instead of keeping the old result.
 function fetchEvents() {
+  try { return evFetchRun_(); } catch (e) {
+    const msg = String(e.message || e).replace(/^Exception:\s*/, '').slice(0, 200);
+    setProp_('EVENTS_LAST', JSON.stringify({ at: new Date().toISOString(), added: 0, updated: 0, removed: 0, error: msg, sources: [] }));
+    throw new Error('Looking for events failed: ' + msg);
+  }
+}
+function evFetchRun_() {
   ensureEvents_();
   const s = settings_(), today = iso_(new Date());
   const sources = String(s.EventSources || '').split(/\r?\n/).map(x => x.trim()).filter(x => x && !/^#/.test(x))
@@ -443,11 +460,12 @@ function fetchEvents() {
       meta.push({ url, how, day, hint: src.hint });
     });
   });
-  const res = reqs.length ? UrlFetchApp.fetchAll(reqs) : [];
+  const res = evFetchAll_(reqs);
   const health = {}, found = [];
   res.forEach((r, i) => {
     const m = meta[i], h = health[m.url] = health[m.url] || { name: evSourceName_(m.url), found: 0, kept: 0, err: '' };
     try {
+      if (r.error) { h.err = r.error; return; }
       if (r.getResponseCode() >= 400) { h.err = 'The site answered ' + r.getResponseCode(); return; }
       const text = r.getContentText();
       const local = d => Utilities.formatDate(d, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm");
@@ -463,8 +481,8 @@ function fetchEvents() {
   // Shop feed workshops coming up: ask each product whether places are left, and leave out the sold-out ones.
   const check = found.filter(e => e._avail && e.Start >= today && e.Start <= evShift_(today, WORKSHOP_DAYS));
   if (check.length) {
-    const ans = UrlFetchApp.fetchAll(check.map(e => ({ url: e._avail, muteHttpExceptions: true, followRedirects: true, headers: head })));
-    ans.forEach((r, i) => { try { if (r.getResponseCode() < 400 && JSON.parse(r.getContentText()).available === false) check[i]._soldOut = true; } catch (e) {} });
+    const ans = evFetchAll_(check.map(e => ({ url: e._avail, muteHttpExceptions: true, followRedirects: true, headers: head })));
+    ans.forEach((r, i) => { try { if (!r.error && r.getResponseCode() < 400 && JSON.parse(r.getContentText()).available === false) check[i]._soldOut = true; } catch (e) {} });
     for (let i = found.length - 1; i >= 0; i--) if (found[i]._soldOut) found.splice(i, 1);
   }
   const hide = evList_(s.EventHide === undefined ? EVENT_DEFAULTS.EventHide : s.EventHide);

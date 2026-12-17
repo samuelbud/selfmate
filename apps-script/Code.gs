@@ -26,7 +26,8 @@ const TABS = {
   Categories:   ['Group', 'Category', 'Emoji', 'Type', 'MonthlyTarget', 'Tag'],
   Rules:        ['Match', 'Category'],
   // Trip = the trip this payment belongs to (flights, hotels, everything paid while away)
-  Transactions: ['Date', 'Amount', 'Currency', 'Merchant', 'Category', 'Account', 'Source', 'Note', 'Hash', 'Person', 'Trip'],
+  // Rate = lei for 1 unit of Currency on that day (BNR), filled in by itself; empty for lei
+  Transactions: ['Date', 'Amount', 'Currency', 'Merchant', 'Category', 'Account', 'Source', 'Note', 'Hash', 'Person', 'Trip', 'Rate'],
   Goals:        ['Goal', 'Emoji', 'Target', 'Saved'],
   // Hobbies (the Sheet tabs keep their first names: Projects, Tasks, Items, ProjectLog).
   // Owner = whose hobby it is (owner | partner): hobbies are personal, each link sees only its own.
@@ -340,7 +341,7 @@ function imports_() {
 }
 
 function upgrade_() {
-  if (prop_('SCHEMA') === '9i' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
+  if (prop_('SCHEMA') === '9j' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -427,6 +428,11 @@ function upgrade_() {
     if (prop_('SCHEMA') < '9i') {         // workshops first: Numma and studio shops read directly, onevent.ro off
       evUpgradeSources_();
       setProp_('SCHEMA', '9i');
+    }
+    if (prop_('SCHEMA') < '9j') {         // other currencies: the day's rate, exchanges are transfers, purchases abroad belong to the trip
+      ensureTabs_(ss_());
+      fxUpgrade_();
+      setProp_('SCHEMA', '9j');
     }
     imports_().filter(h => !prop_('IMPORTED_' + h.id)).forEach(h => {
       appendRows_('Transactions', h.transactions);
@@ -576,7 +582,8 @@ function tripCheck_(all) {
   const r2 = n => Math.round(n * 100) / 100, exp = {};
   imports_().filter(h => h.tripExpected).forEach(h => Object.assign(exp, h.tripExpected));
   const trips = read_('Trips'), names = new Set(trips.map(t => t.Trip)), live = {};
-  all.filter(t => t.Trip).forEach(t => { const e = live[t.Trip] = live[t.Trip] || { rows: 0, spent: 0 }; e.rows++; e.spent -= Number(t.Amount) || 0; });
+  all.filter(t => t.Trip).forEach(t => { const e = live[t.Trip] = live[t.Trip] || { rows: 0, spent: 0 };
+    if (isLei_(t.Currency)) { e.rows++; e.spent -= Number(t.Amount) || 0; } });   // the confirmed import was all in lei: payments in other currencies came later
   const list = trips.filter(t => live[t.Trip] || exp[t.Trip]).map(t => {
     const l = live[t.Trip] || { rows: 0, spent: 0 }, x = exp[t.Trip];
     return { name: t.Trip, rows: l.rows, spent: r2(l.spent), expRows: x ? x.rows : null, expSpent: x ? x.spent : null,
@@ -1037,6 +1044,7 @@ function getData_(who) {
   if (who.role === 'owner') upgrade_();
   if (who.role === 'owner' && prop_('ENSURED') !== iso_(new Date())) {   // once a day is enough, and keeps opening quick
     ensureSettings_(); ensureVouchers_();
+    fillRates_();   // payments whose rate couldn't be looked up before
     setProp_('ENSURED', iso_(new Date()));
   }
   const s = settings_();
@@ -1298,6 +1306,89 @@ function readProductPage_(html, url) {
            image: /^https:\/\//.test(image) ? image.slice(0, 500) : '', shop: shop.slice(0, 60) };
 }
 
+// ---------- Other currencies ----------
+// One method for every trip: what you buy in another currency is an expense, counted in lei at that day's BNR rate and
+// linked to the trip; money changed between currencies ("Exchanged to USD") is a transfer, so nothing counts twice.
+const isLei_ = cur => !cur || /^(RON|LEI)$/i.test(String(cur).trim());
+const isExchange_ = merchant => /^exchanged to [A-Z]{3}\b/i.test(String(merchant || ''));
+
+// BNR's official rates for one year: { USD: [['2026-01-05', 4.35], ...] }, oldest first. {} when BNR can't be reached.
+const FX_YEARS = {};
+function bnrYear_(year) {
+  if (FX_YEARS[year]) return FX_YEARS[year];
+  const out = {};
+  try {
+    const r = UrlFetchApp.fetch('https://curs.bnr.ro/files/xml/years/nbrfxrates' + year + '.xml', { muteHttpExceptions: true });
+    if (r.getResponseCode() === 200) r.getContentText().split('<Cube date="').slice(1).forEach(day => {
+      const date = day.slice(0, 10), re = /<Rate currency="([A-Z]{3})"(?: multiplier="(\d+)")?>([\d.]+)</g;
+      for (let m; (m = re.exec(day));) (out[m[1]] = out[m[1]] || []).push([date, Number(m[3]) / (Number(m[2]) || 1)]);
+    });
+  } catch (e) { /* no connection: tried again on the next import or the next day */ }
+  return FX_YEARS[year] = out;
+}
+// Lei for 1 unit on a day. Weekends and holidays have no rate of their own: the last one before them counts.
+function rateOn_(cur, date) {
+  cur = String(cur).trim().toUpperCase();
+  const year = Number(String(date).slice(0, 4));
+  if (!year) return '';
+  const last = y => (bnrYear_(y)[cur] || []).filter(x => x[0] <= date && daysBetween_(x[0], date) <= 14).pop();
+  const hit = last(year) || (String(date).slice(5) < '01-15' ? last(year - 1) : null);
+  return hit ? hit[1] : '';
+}
+// Fill in the missing rates (a rate already there, also one typed by hand, stays). Returns how many were filled.
+function fillRates_() {
+  const todo = {};
+  read_('Transactions').forEach(t => {
+    if (isLei_(t.Currency) || t.Rate) return;
+    const r = rateOn_(t.Currency, t.Date);
+    if (r) todo[t._row] = { Rate: r };
+  });
+  return setCells_('Transactions', todo);
+}
+// Change some columns on many rows with one write per column: { rowNumber: { Column: value } }.
+function setCells_(name, byRow) {
+  const rows = Object.keys(byRow);
+  if (!rows.length) return 0;
+  const sh = sheet_(name), head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String), n = sh.getLastRow() - 1;
+  const cols = rows.reduce((a, r) => a.concat(Object.keys(byRow[r])), []).filter((c, i, a) => a.indexOf(c) === i);
+  cols.forEach(c => {
+    const j = head.indexOf(c);
+    if (j < 0) return;
+    const rng = sh.getRange(2, j + 1, n, 1), v = rng.getValues();
+    rows.forEach(r => { if (c in byRow[r]) v[r - 2][0] = byRow[r][c]; });
+    rng.setValues(v);
+  });
+  return rows.length;
+}
+// The trip abroad a payment belongs to, or ''. Counts purchases in another currency, and lei changed into one during the
+// trip (linked, but only counted while that currency's own payments are missing). Up to 4 days later: slow card postings.
+function tripFor_(t, trips) {
+  const lei = isLei_(t.Currency), exchange = isExchange_(t.Merchant);
+  if (lei ? !exchange : exchange || !(t.Amount < 0)) return '';
+  const me = (t.Person || 'S') === 'S' ? 'owner' : 'partner';
+  const fits = trips.filter(x => {
+    const who = x.Who || (x.Private === 'yes' ? 'owner' : 'both'), end = x.End || x.Start;
+    return x.Start && !x.Approx && (who === 'both' || who === me) && String(x.Countries).trim().toUpperCase() !== 'RO' &&
+           t.Date >= x.Start && daysBetween_(end, t.Date) <= 4;
+  });
+  const during = fits.filter(x => t.Date <= (x.End || x.Start));
+  const best = (during.length ? during : fits).sort((a, b) => a.Start < b.Start ? 1 : -1)[0];
+  return best ? best.Trip : '';
+}
+// Once: bring what is already in the Sheet to the same method. Trips you chose yourself stay.
+function fxUpgrade_() {
+  const trips = read_('Trips'), todo = {};
+  read_('Transactions').forEach(t => {
+    const v = {};
+    if (isExchange_(t.Merchant) && t.Category !== 'Transfers') v.Category = 'Transfers';
+    const trip = t.Trip ? '' : tripFor_(t, trips);
+    if (trip) v.Trip = trip;
+    if (Object.keys(v).length) todo[t._row] = v;
+  });
+  setCells_('Transactions', todo);
+  fillRates_();
+}
+
 // ---------- Bank statement import (BT, Revolut, most CSVs) ----------
 function import_(text, account, person) {
   const rows = Utilities.parseCsv(text, delimiter_(text));
@@ -1322,7 +1413,7 @@ function import_(text, account, person) {
     hashes.add(t.Hash);
     if (t.Account === acct) { const k = key(t.Date, t.Amount, t.Currency || 'RON'); have[k] = (have[k] || 0) + 1; }
   });
-  const rules = rules_();
+  const rules = rules_(), trips = read_('Trips');
   // While the countdown runs (⚙️ Customise, 5 to start with), every new payment waits in ❓ so you check each one yourself.
   const reviewSet = settings_().ReviewImports, review = reviewSet === undefined || reviewSet === '' ? 5 : Math.max(0, parseInt(reviewSet, 10) || 0);
   const out = [];
@@ -1345,8 +1436,12 @@ function import_(text, account, person) {
     if (!cat && c.type >= 0 && /top.?up|exchange|transfer/i.test(r[c.type])) cat = 'Transfers';
     if (!cat) cat = amount > 0 ? 'Income' : 'Unsorted';
     if (review) cat = 'Unsorted';
-    out.push({ Date: date, Amount: Math.round(amount * 100) / 100, Currency: currency, Merchant: merchant,
-               Category: cat, Account: acct, Source: 'import', Hash: hash, Person: person || 'S' });
+    if (isExchange_(merchant) || (c.type >= 0 && /^exchange$/i.test(r[c.type]))) cat = 'Transfers';   // your own money in another currency: nothing to ask
+    const row = { Date: date, Amount: Math.round(amount * 100) / 100, Currency: currency, Merchant: merchant,
+                  Category: cat, Account: acct, Source: 'import', Hash: hash, Person: person || 'S' };
+    row.Trip = tripFor_(row, trips);
+    row.Rate = isLei_(currency) ? '' : rateOn_(currency, date);
+    out.push(row);
   });
   appendRows_('Transactions', out.map(o => TABS.Transactions.map(h => o[h])));
   if (review && out.length) setSetting_('ReviewImports', review - 1);   // a re-import that adds nothing doesn't use one up

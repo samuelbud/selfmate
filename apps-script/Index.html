@@ -251,6 +251,26 @@
   .sleep { display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 3px; }
   .sleep button { padding: 8px 0; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 13px; min-width: 0; }
   .sleep button.on { background: #6FA3B5; color: #fff; border-color: transparent; font-weight: 600; }
+  /* Money in pictures: --p1..4 checked for colour-blind readers on the card colour, light and dark; --h1..5 = one green, light to strong */
+  :root { --p1: #3F8F4F; --p2: #7C5CC0; --p3: #B07A12; --p4: #B8436B; --h1: #D3E7CB; --h2: #A9D0A3; --h3: #78B37C; --h4: #3F8F4F; --h5: #276437; --hi: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --p1: #4FA05E; --p2: #9478DF; --p3: #B98524; --p4: #D0618A; --h1: #25432D; --h2: #2F5E3B; --h3: #3F7F4D; --h4: #5BAA69; --h5: #93D69D; --hi: #14211A; } }
+  .picnav { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-weight: 600; }
+  .picnav button { width: 44px; height: 44px; font-size: 24px; color: var(--leaf); } .picnav button:disabled { opacity: .25; }
+  .pichero { text-align: center; padding: 6px 0 2px; } .pichero .big { font-size: 46px; }
+  .piclegend { display: flex; gap: 16px; color: var(--muted); margin-top: 6px; } .piclegend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+  .piclegend em { display: inline-block; width: 12px; height: 12px; border-radius: 4px; vertical-align: -2px; margin-right: 2px; }
+  .picbar { display: block; width: 100%; text-align: left; padding: 8px 0; } .picbar .top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; margin-bottom: 6px; }
+  .picb { display: block; } .picb i { display: block; height: 8px; background: var(--p1); border-radius: 0 4px 4px 0; }
+  .tiles.pic2 { grid-template-columns: 1fr 1fr; } .pic2 .tile { display: flex; flex-direction: column; justify-content: flex-start; text-align: left; padding: 12px 14px; }
+  .picseg { display: flex; gap: 2px; height: 8px; border-radius: 99px; overflow: hidden; margin: 6px 0 10px; } .picseg i { min-width: 2px; }
+  .picrow { display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px 0; text-align: left; } .picrow > i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .piccols { display: flex; gap: 4px; align-items: flex-end; } .piccols button { flex: 1; min-width: 0; font-size: 11px; color: var(--muted); padding: 0; }
+  .piccols b { display: block; max-width: 18px; margin: 2px auto 5px; background: var(--p1); border-radius: 4px 4px 0 0; } .piccols small { height: 15px; font-size: 10.5px; white-space: nowrap; display: flex; justify-content: center; color: var(--ink); }
+  .piccal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; } .piccal span { font-size: 11px; color: var(--muted); }
+  .piccal button { aspect-ratio: 1; border-radius: 10px; font-size: 12px; padding: 0; } .piccal .off { color: var(--muted); opacity: .5; }
+  .h0 { background: var(--line); } .h1 { background: var(--h1); } .h2 { background: var(--h2); } .h3 { background: var(--h3); } .h4 { background: var(--h4); } .h5 { background: var(--h5); }
+  .piccal .h4, .piccal .h5 { color: var(--hi); }
+  .pictab { width: 100%; border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; } .pictab td, .pictab th { text-align: right; padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400; } .pictab th { color: var(--muted); } .pictab td:first-child, .pictab th:first-child { text-align: left; }
   svg.chart { display: block; width: 100%; height: auto; } .chart .gl { stroke: var(--line); stroke-width: 1; } .chart .gt { fill: var(--muted); font-size: 10px; }
   .pixels { display: grid; grid-template-columns: 11px repeat(31, minmax(0, 1fr)); gap: 2px; align-items: center; margin-bottom: 8px; }
   .pixels i { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--line); cursor: pointer; }
@@ -396,7 +416,8 @@ function rateOf(cur) {
   const m = String(D.settings.OtherRates || '').toUpperCase().match(new RegExp('(^|[^A-Z])' + cur + '[ =:]*([0-9]+([.,][0-9]+)?)'));
   return m ? +m[2].replace(',', '.') || 0 : 0;
 }
-// Payments in another currency count in lei everywhere (totals, insights, trips). The original stays in _orig
+// Payments in another currency count in lei everywhere (totals, insights, trips), at the rate of their day (Rate, filled in
+// from BNR by the server), or at the ⚙️ rate when there is none. The original stays in _orig
 // for display and for telling the server which row this is. Without a rate they stay out of the totals.
 function prepare(d) {
   // a copy saved by an older version has no habit yet: start from the old shared counter until fresh data arrives
@@ -404,7 +425,7 @@ function prepare(d) {
   const keep = D; D = d;
   d.transactions.forEach(t => {
     if (ron(t) || t._orig) return;
-    const r = rateOf(t.Currency);
+    const r = +String(t.Rate || '').replace(',', '.') || rateOf(t.Currency);
     if (!r) return;
     t._orig = { Amount: t.Amount, Currency: t.Currency };
     t.Amount = Math.round(t.Amount * r * 100) / 100; t.Currency = 'RON';
@@ -412,6 +433,11 @@ function prepare(d) {
   D = keep;
   return d;
 }
+// An amount with its currency: "-62 lei", "-10 USD = -49,2 lei", or "-20 XYZ (no rate yet)".
+const amtTxt = t => {
+  const n = x => (+x).toLocaleString('ro-RO');
+  return t._orig ? `${n(t._orig.Amount)} ${esc(t._orig.Currency)} = ${n(t.Amount)} lei` : ron(t) ? n(t.Amount) + ' lei' : `${n(t.Amount)} ${esc(t.Currency)} (no rate yet)`;
+};
 // How far the bank data goes, per account (manual and meal-voucher rows don't count).
 const myPerson = () => D.role === 'owner' ? 'S' : 'G';   // Person column: S = owner, G = partner (as the import sets it)
 const isMine = t => (t.Person || 'S') === myPerson();
@@ -878,7 +904,7 @@ function checkinModal() {
     const uns = D.transactions.filter(t => t.Category === 'Unsorted' && isMine(t));
     const opts = D.categories.filter(c => c.Category !== 'Unsorted').map(c => `<option value="${esc(c.Category)}">${c.Emoji} ${esc(c.Category)}</option>`).join('');
     body = uns.length ? '<p class="muted small">Pick a category for each. To teach SelfMate a rule for a shop, sort it from Money instead.</p>' +
-      uns.slice(0, 15).map(t => `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(t.Merchant || '(no description)')}</b><b>${(+t.Amount).toLocaleString('ro-RO')}</b></div>
+      uns.slice(0, 15).map(t => `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(t.Merchant || '(no description)')}</b><b>${amtTxt(t)}</b></div>
         <div class="muted small">${fmt(t.Date)}, ${esc(t.Account)}</div>
         <select onchange="if(this.value==='__new'){newCategoryFor(${t._row},'')}else if(this.value){ciAgain(act('answer',{row:${t._row},keyword:'',category:this.value}))}"><option value="">Choose…</option>${opts}<option value="__new">➕ New category…</option></select></div>`).join('') +
       (uns.length > 15 ? `<p class="muted small">${uns.length - 15} more after these.</p>` : '')
@@ -958,7 +984,7 @@ function freshness(s) {
   const gap = s.missing ? ` ${s.missing} earlier day${s.missing > 1 ? 's have' : ' has'} no estimate yet.` : '';
   return `<div class="muted small">${s.upTo ? `Based on bank payments up to ${each}${est}.` : `No bank payments yet${est}.`}${gap}</div>`
     + (behind > 7 ? `<button class="alert soft" onclick="go('money');importModal()">📥 Your bank data is ${behind} days old. Tap to import a statement.</button>` : '')
-    + (nForeign ? `<div class="muted small">${nForeign} payment${nForeign > 1 ? 's' : ''} in another currency ${nForeign > 1 ? 'are' : 'is'} not counted yet: add the rate in ⚙️ Customise.</div>` : '');
+    + (nForeign ? `<div class="muted small">${nForeign} payment${nForeign > 1 ? 's' : ''} in another currency ${nForeign > 1 ? 'are' : 'is'} not counted yet: the rate is looked up once a day, or add it in ⚙️ Customise.</div>` : '');
 }
 function viewHome() {
   const upcoming = D.dates.filter(d => d.Due && !isDone(d)).sort(byDue);
@@ -1162,7 +1188,139 @@ function removeDate(row) {
 }
 
 // ---------- MONEY ----------
+// ---------- MONEY IN PICTURES: how much, on what, how paid, one month or one year ----------
+// Same payments as every other total (spendTx): no transfers, exchanges or savings; other currencies in lei.
+let PIC = { sets: [] };   // what each bar, day or line opens when tapped
+const picSet = (title, rows) => PIC.sets.push({ title, rows }) - 1;
+const picSum = rows => -sum(rows, t => t.Amount);
+const catLabel = c => c === 'Unsorted' ? 'Not sorted yet' : c;
+// A colour belongs to the account, not to its place in the list: accounts get one in the order they first appear in your data.
+function accountColors() {
+  const seen = [...new Set(D.transactions.filter(t => spendTx(t) && t.Source !== 'history').map(t => t.Account || 'Other'))], o = {};
+  seen.slice(0, 4).forEach((a, i) => o[a] = `var(--p${i + 1})`);
+  return o;
+}
+function picList(i) {
+  const s = PIC.sets[i], rows = s.rows.slice().sort((a, b) => a.Date < b.Date ? 1 : -1);
+  openModal(`<h3>${esc(s.title)}</h3><p class="muted">${lei(picSum(rows))}, ${rows.length} payment${rows.length === 1 ? '' : 's'}</p>
+    ${rows.slice(0, 100).map(t => `<div class="row" onclick="${t._extra ? 'tripItemModal(' + t._extra : 'txModal(' + t._row})"><span class="emo">${t._extra ? '✍️' : catOf(t.Category).Emoji}</span><div class="grow"><div>${esc(t.Merchant || t.Note || t.Category)}</div>
+      <div class="muted small">${t._extra ? 'Added by hand' : fmt(t.Date) + ', ' + esc(catLabel(t.Category))}</div></div><b>${amtTxt(t)}</b></div>`).join('') || '<p class="muted">Nothing here.</p>'}
+    ${rows.length > 100 ? `<p class="muted small">${rows.length - 100} older ones not shown.</p>` : ''}`);
+}
+function picMove(n) {
+  const m = SEG.month || monthKey(0);
+  if (SEG.pic === 'year') { const y = +m.slice(0, 4) + n, now = monthKey(0); SEG.month = y === +now.slice(0, 4) ? now : y + '-12'; }
+  else { const d = new Date(m + '-01T12:00:00'); d.setMonth(d.getMonth() + n); SEG.month = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+  render();
+}
+const niceStep = max => { const p = Math.pow(10, Math.floor(Math.log10(max / 2 || 1))); return [1, 2, 5, 10].map(x => x * p).find(s => max / s <= 3) || max; };
+
+// The month building up day by day, with the month before behind it. Slide a finger over it to read a day.
+function picLine(m, rows, prevRows, endDay) {
+  const len = k => new Date(+k.slice(0, 4), +k.slice(5, 7), 0).getDate(), n = len(m), pn = len(prevMonth(m));
+  const run = (list, upTo) => { let s = 0; return Array.from({ length: upTo }, (_, i) => s += picSum(list.filter(t => +String(t.Date).slice(8, 10) === i + 1))); };
+  const a = run(rows, endDay), b = prevRows.length ? run(prevRows, pn) : [];
+  const W = 320, H = 170, L = 6, R = 6, T = 14, B = 20, max = Math.max(1, ...a, ...b), step = niceStep(max);
+  const x = d => L + (d - 1) / 30 * (W - L - R), y = v => T + (1 - v / (max * 1.04)) * (H - T - B);
+  const pts = v => v.map((z, i) => x(i + 1).toFixed(1) + ',' + y(z).toFixed(1)).join(' ');
+  PIC.line = { a, b, m, x, y, n };
+  let g = '';
+  for (let v = 0; v <= max; v += step) g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>${v ? `<text class="gt" x="${L}" y="${y(v) - 3}">${v.toLocaleString('ro-RO')}</text>` : ''}`;
+  [1, 10, 20, 30].filter(d => d <= n).forEach(d => g += `<text class="gt" x="${x(d)}" y="${H - 5}" text-anchor="${d === 1 ? 'start' : 'middle'}">${d}</text>`);
+  if (b.length) g += `<polyline points="${pts(b)}" fill="none" stroke="var(--muted)" stroke-opacity=".55" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  if (a.length) g += `<path d="M${x(1)},${y(0)} L${pts(a).split(' ').join(' L')} L${x(a.length)},${y(0)} Z" fill="var(--p1)" fill-opacity=".1"/>
+    <polyline points="${pts(a)}" fill="none" stroke="var(--p1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <g id="picx"><line y1="${T}" y2="${H - B}" stroke="var(--muted)" stroke-width="1" style="display:none"/><circle r="4.5" cx="${x(a.length)}" cy="${y(a[a.length - 1])}" fill="var(--p1)" stroke="var(--card)" stroke-width="2"/></g>`;
+  return `<div class="small" id="picread" aria-live="polite">${picRead(a.length)}</div>
+    <svg class="chart" id="picsvg" viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="Spending adding up through the month, ${lei(a[a.length - 1])} by day ${a.length}. Use the arrow keys to read a day."
+      style="touch-action:pan-y" onpointermove="picPoint(event)" onpointerdown="picPoint(event)" onkeydown="picKey(event)">${g}</svg>
+    <div class="piclegend small"><span><i style="background:var(--p1)"></i>${monthName(m, { month: 'long' })}</span>${b.length ? `<span><i style="background:var(--muted);opacity:.55"></i>${monthName(prevMonth(m), { month: 'long' })}</span>` : ''}</div>`;
+}
+function picRead(d) {
+  const p = PIC.line, i = Math.min(d, p.a.length) - 1;
+  if (i < 0) return '&nbsp;';
+  return `<b>${lei(p.a[i])}</b> by ${i + 1} ${monthName(p.m)}${p.b.length ? `<span class="muted">, ${lei(p.b[Math.min(i, p.b.length - 1)])} by then in ${monthName(prevMonth(p.m))}</span>` : ''}`;
+}
+function picShow(d) {
+  const p = PIC.line, g = $('#picx');
+  if (!g || !p.a.length) return;
+  p.at = Math.max(1, Math.min(p.a.length, d));
+  const l = g.querySelector('line'), c = g.querySelector('circle');
+  l.style.display = ''; l.setAttribute('x1', p.x(p.at)); l.setAttribute('x2', p.x(p.at));
+  c.setAttribute('cx', p.x(p.at)); c.setAttribute('cy', p.y(p.a[p.at - 1]));
+  $('#picread').innerHTML = picRead(p.at);
+}
+function picPoint(e) { const r = $('#picsvg').getBoundingClientRect(); picShow(Math.round(((e.clientX - r.left) / r.width * 320 - 6) / 308 * 30) + 1); }
+function picKey(e) { const n = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (n) { e.preventDefault(); picShow((PIC.line.at || PIC.line.a.length) + n); } }
+
+// A small calendar: the darker the day, the more was spent. Five steps of one green, cut at your own days.
+function picCalendar(m, rows, endDay) {
+  const n = new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate(), lead = (new Date(m + '-01T12:00:00').getDay() + 6) % 7;
+  const by = Array.from({ length: n }, (_, i) => rows.filter(t => +String(t.Date).slice(8, 10) === i + 1)), v = by.map(picSum);
+  const s = v.filter(x => x > 0).sort((a, b) => a - b), cut = [.25, .5, .75, .93].map(q => s[Math.floor(q * (s.length - 1))] || 0);
+  const lvl = x => x <= 0 ? 0 : 1 + cut.filter(c => x > c).length;
+  return `<div class="piccal">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(d => `<span>${d}</span>`).join('')}${'<i></i>'.repeat(lead)}
+    ${v.map((x, i) => i >= endDay && !(x > 0) ? `<button disabled class="off">${i + 1}</button>`
+      : `<button class="h${lvl(x)}" aria-label="${i + 1} ${monthName(m)}: ${lei(x)}" onclick="picList(${picSet((i + 1) + ' ' + monthName(m, { month: 'long' }), by[i])})">${i + 1}</button>`).join('')}</div>
+    <div class="piclegend small"><span>less <em class="h0"></em><em class="h1"></em><em class="h2"></em><em class="h3"></em><em class="h4"></em><em class="h5"></em> more</span></div>`;
+}
+function picYear(year, rows, month) {
+  const v = Array.from({ length: 12 }, (_, i) => picSum(rows.filter(t => +String(t.Date).slice(5, 7) === i + 1))), max = Math.max(1, ...v), top = v.indexOf(Math.max(...v));
+  const now = monthKey(0);
+  return `<div class="piccols">${v.map((x, i) => { const k = year + '-' + String(i + 1).padStart(2, '0');
+    return `<button ${k > now ? 'disabled' : ''} aria-label="${monthName(k, { month: 'long' })}: ${lei(x)}" onclick="SEG.pic='month';SEG.month='${k}';render()">
+      <small>${x > 0 && (i === top || k === now) ? Math.round(x).toLocaleString('ro-RO') : ''}</small><b style="height:${x / max * 120}px;${k === now ? 'opacity:.55' : ''}"></b>${monthName(k).slice(0, 1)}</button>`; }).join('')}</div>
+    <p class="muted small" style="margin:8px 0 0">${year === now.slice(0, 4) ? 'The paler bar is this month, still running. ' : ''}Tap a month to open it.</p>`;
+}
+function picPaid(rows) {
+  const col = accountColors(), by = {};
+  rows.forEach(t => { const a = t.Account || 'Other', k = col[a] ? a : 'Other'; (by[k] = by[k] || []).push(t); });
+  const total = picSum(rows), list = Object.keys(col).concat(col.Other ? [] : 'Other').filter(a => by[a]).map(a => ({ a, v: picSum(by[a]), c: col[a] || 'var(--muted)' }));
+  return `<div class="picseg" role="img" aria-label="${list.map(x => esc(x.a) + ' ' + Math.round(x.v / total * 100) + '%').join(', ')}">${list.map(x => `<i style="flex:${x.v} 1 0;background:${x.c}"></i>`).join('')}</div>
+    ${list.map(x => `<button class="picrow" onclick="picList(${picSet(x.a, by[x.a])})"><i style="background:${x.c}"></i><span class="grow">${esc(x.a)}</span><span class="muted small">${Math.round(x.v / total * 100)}%</span><b>${lei(x.v)}</b></button>`).join('')}`;
+}
+function viewMoneyPics() {
+  PIC = { sets: [] };
+  const yearly = SEG.pic === 'year', m = SEG.month || monthKey(0), now = monthKey(0), key = yearly ? m.slice(0, 4) : m, running = yearly ? key === now.slice(0, 4) : m === now;
+  const all = D.transactions.filter(spendTx), rows = all.filter(t => String(t.Date).startsWith(key));
+  // While the month or year is still running, compare only up to the last day the bank data reaches.
+  const last = rows.map(t => t.Date).concat(dataUpTo().list.filter(x => x[0] !== 'Up card').map(x => x[1])).filter(x => String(x).startsWith(key)).sort().pop() || '';
+  const prevKey = yearly ? String(+key - 1) : prevMonth(m), prevAll = all.filter(t => String(t.Date).startsWith(prevKey));
+  const cut = running && last ? last.slice(yearly ? 5 : 8) : '99', prev = prevAll.filter(t => String(t.Date).slice(yearly ? 5 : 8) <= cut);
+  const total = picSum(rows), before = picSum(prev), diff = total - before;
+  const name = yearly ? key : monthName(m, { month: 'long', year: 'numeric' }), prevName = yearly ? prevKey : monthName(prevKey, { month: 'long' });
+  const endDay = running ? +(last || m + '-01').slice(8, 10) : new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate();
+  const group = f => { const o = {}; rows.forEach(t => { const k = f(t); (o[k] = o[k] || []).push(t); }); return Object.keys(o).map(k => ({ k, rows: o[k], v: picSum(o[k]) })).sort((a, b) => b.v - a.v); };
+  const cats = group(t => t.Category), top = cats.length > 7 ? cats.slice(0, 6) : cats, rest = cats.slice(top.length), cmax = cats.length ? Math.max(top[0].v, sum(rest, r => r.v)) : 1;
+  const kinds = group(t => t.Trip ? 'trips' : { fixed: 'bills', pot: 'pot' }[catOf(t.Category).Type] || 'every');
+  const KIND = { every: ['Everyday', 'food, shops, going out'], bills: ['Fixed bills', 'rent, utilities, subscriptions'], pot: ['Yearly costs', 'car, taxes'], trips: ['Trips', 'linked to a trip'] };
+  const barRow = (label, v, i) => `<button class="picbar" onclick="picList(${i})"><span class="top"><span>${label}</span><b>${lei(v)}</b></span><span class="picb"><i style="width:${Math.max(.8, v / cmax * 100)}%"></i></span></button>`;
+  const uns = cats.find(c => c.k === 'Unsorted');
+  return `<button class="back" onclick="go('money')">‹ Money</button>
+    <div class="seg">${[['month', 'Month'], ['year', 'Year']].map(x => `<button class="${(yearly ? 'year' : 'month') === x[0] ? 'on' : ''}" onclick="SEG.pic='${x[0]}';render()">${x[1]}</button>`).join('')}</div>
+    <div class="picnav"><button aria-label="Earlier" onclick="picMove(-1)">‹</button><span>${name}</span><button aria-label="Later" ${running ? 'disabled' : ''} onclick="picMove(1)">›</button></div>
+    <div class="pichero"><div class="big">${lei(total)}</div>
+      <div class="muted small">${!rows.length ? 'Nothing recorded for this time.' : before ? `${lei(Math.abs(diff))} ${diff <= 0 ? 'less' : 'more'} than ${running ? 'by the same day in ' : ''}${prevName}` : 'spent'}${running && last ? `. Data up to ${fmt(last)}.` : ''}</div></div>
+    ${!rows.length ? '' : `
+    <h2>${yearly ? 'Month by month' : 'Day by day'}</h2>
+    <div class="card">${yearly ? picYear(key, rows, m) : picLine(m, rows, prevAll, endDay)}</div>
+    <h2>On what</h2>
+    <div class="card">${top.map(c => barRow(catOf(c.k).Emoji + ' ' + esc(catLabel(c.k)), c.v, picSet(catLabel(c.k) + ', ' + name, c.rows))).join('')}
+      ${rest.length ? barRow('<span class="muted">' + rest.length + ' smaller ones</span>', sum(rest, r => r.v), picSet('Smaller ones, ' + name, [].concat(...rest.map(r => r.rows)))) : ''}
+      ${uns ? `<p class="muted small" style="margin:8px 0 0">Sort the ❓ payments on the Money page and they move to their own bar.</p>` : ''}</div>
+    <h2>What kind</h2>
+    <div class="tiles pic2">${kinds.map(k => `<button class="tile" onclick="picList(${picSet(KIND[k.k][0] + ', ' + name, k.rows)})"><b>${lei(k.v)}</b><span>${KIND[k.k][0]}, ${Math.round(k.v / total * 100)}%<br>${KIND[k.k][1]}</span></button>`).join('')}</div>
+    <h2>How you paid</h2>
+    <div class="card">${picPaid(rows)}</div>
+    ${yearly ? '' : `<h2>Which days</h2><div class="card">${picCalendar(m, rows, endDay)}</div>`}
+    <h2>Biggest payments</h2>
+    ${rows.slice().sort((a, b) => a.Amount - b.Amount).slice(0, 5).map(txRow).join('')}
+    <details class="small" style="margin-top:14px"><summary class="muted">The same as a table</summary>
+      <table class="pictab"><tr><th>Category</th><th>Payments</th><th>Lei</th><th>Share</th></tr>${cats.map(c => `<tr><td>${esc(catLabel(c.k))}</td><td>${c.rows.length}</td><td>${Math.round(c.v).toLocaleString('ro-RO')}</td><td>${Math.round(c.v / total * 100)}%</td></tr>`).join('')}</table></details>
+    <p class="muted small">Without transfers, currency exchanges and savings. Other currencies are counted in lei. Tap anything to see its payments.</p>`}`;
+}
 function viewMoney() {
+  if (SUB === '@pictures') return viewMoneyPics();
   const uns = D.transactions.filter(t => t.Category === 'Unsorted');
   const month = SEG.month || monthKey(0), year = month.slice(0, 4);
   const thisMonth = D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(month));
@@ -1181,6 +1339,8 @@ function viewMoney() {
     <h1>${lei(total)} spent</h1>
     ${prevTotal ? `<p class="muted" style="margin:4px 0 0">That is ${lei(Math.abs(diff))} ${diff <= 0 ? 'less' : 'more'} than ${monthName(prevMonth(month), { month: 'long' })}.</p>` : ''}
     ${month === monthKey(0) ? planCard() : ''}
+    <div class="row" style="margin-top:12px" onclick="go('money','@pictures')"><span class="emo">📊</span><div class="grow"><b>Money in pictures</b>
+      <div class="muted small">How much, on what, how you paid</div></div><span class="muted">›</span></div>
     ${uns.length ? `<h2>❓ Help me sort (${uns.length})</h2>${uns.slice(0, 5).map(unsortedCard).join('')}
       ${uns.length > 5 ? `<p class="muted small">${uns.length - 5} more after these. Each answer teaches SelfMate a rule.</p>` : ''}` : ''}
     <h2>Where it went</h2>
@@ -1223,13 +1383,13 @@ function catChips(onclick) {
 }
 function unsortedCard(t) {
   return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(t.Merchant || '(no description)')}</b>
-    <b>${(+t.Amount).toLocaleString('ro-RO')}</b></div><div class="muted small">${fmt(t.Date)}, ${esc(t.Account)}</div>
+    <b>${amtTxt(t)}</b></div><div class="muted small">${fmt(t.Date)}, ${esc(t.Account)}</div>
     <button class="btn ghost" style="margin-top:8px;width:100%" onclick="answerModal(${t._row})">Choose category</button></div>`;
 }
 function answerModal(row) {
   const t = D.transactions.find(x => x._row === row);
   window._ans = row;
-  openModal(`<h3>${esc(t.Merchant)}</h3><div class="muted">${fmt(t.Date)}, ${(+t.Amount).toLocaleString('ro-RO')} lei</div>
+  openModal(`<h3>${esc(t.Merchant)}</h3><div class="muted">${fmt(t.Date)}, ${amtTxt(t)}</div>
     <label>Remember for every transaction containing (leave empty for just this one)</label>
     <input id="kw" value="${esc(guessKeyword(t.Merchant))}">
     ${catChips('pickAnswer')}`);
@@ -1238,7 +1398,7 @@ function pickAnswer(cat) { act('answer', { row: window._ans, keyword: val('kw'),
 function txModal(row) {
   const t = D.transactions.find(x => x._row === row);
   window._tx = row;
-  openModal(`<h3>${esc(t.Merchant || t.Category)}</h3><div class="muted">${fmt(t.Date)}, ${(+t.Amount).toLocaleString('ro-RO')}, now: ${esc(t.Category)}</div>
+  openModal(`<h3>${esc(t.Merchant || t.Category)}</h3><div class="muted">${fmt(t.Date)}, ${amtTxt(t)}, now: ${esc(t.Category)}</div>
     <label>Trip</label><select onchange="setTxTrip(${row}, this.value)"><option value="">Not part of a trip</option>
       ${D.trips.slice().sort((a, b) => String(a.Start) < String(b.Start) ? 1 : -1).map(x => `<option value="${esc(x.Trip)}" ${x.Trip === t.Trip ? 'selected' : ''}>${esc(x.Emoji)} ${esc(x.Trip)}</option>`).join('')}</select>
     <label>Also remember for merchants containing (optional)</label><input id="kw" value="">
@@ -1266,7 +1426,7 @@ function saveQuick() {
 function importModal() {
   openModal(`<h3>Import a bank statement</h3>
     <p class="muted small"><b>Banca Transilvania:</b> download the statement as <b>PDF</b>. It is read on your phone.<br>
-    <b>Revolut:</b> account → ⋯ → Statement → <b>PDF</b> (or CSV) → choose period.<br>
+    <b>Revolut:</b> account → ⋯ → Statement → <b>PDF</b> (or CSV) → choose period. Paid from a USD, EUR… pocket? Import that currency's statement too.<br>
     Only date, amount and merchant are kept. Card numbers and IBANs are removed. Duplicates are skipped, so overlapping periods are fine.</p>
     <label>Account</label><select id="ia"><option>Banca Transilvania</option><option>Revolut</option><option>Other</option></select>
     <label>Whose account?</label><select id="ip"><option value="S" ${myPerson() === 'S' ? 'selected' : ''}>${D.role === 'owner' ? 'Mine' : 'The owner&#39;s'}</option><option value="G" ${myPerson() === 'G' ? 'selected' : ''}>${D.role === 'owner' ? 'My partner&#39;s' : 'Mine'}</option></select>
@@ -1443,7 +1603,23 @@ function btPdfToCsv(pages) {
 const isPast = t => !!(t.End ? days(t.End) < 0 : t.Start && days(t.Start) < 0);
 const tripTx = t => D.transactions.filter(x => x.Trip === t.Trip);
 const tripItemsOf = (t, type) => D.tripitems.filter(i => i.Trip === t.Trip && i.Type === type);
-const tripSpent = t => -sum(tripTx(t), x => x.Amount) + sum(tripItemsOf(t, 'extra'), i => i.Cost);
+// The payments that make up the cost. Exchanges are transfers: the purchases count, not the money changed. Only while a trip has
+// no purchases in a currency at all (that statement isn't imported yet) do the lei changed into it stand in for them.
+const exchangeTo = x => (String(x.Merchant || '').match(/^exchanged to ([A-Z]{3})\b/i) || [])[1];
+const curOf = x => String((x._orig || x).Currency || 'RON').toUpperCase();
+function tripMoney(t) {
+  const tx = tripTx(t), bought = new Set(tx.filter(x => !exchangeTo(x)).map(curOf));
+  const leiSide = tx.filter(x => exchangeTo(x) && curOf(x) === 'RON');
+  const missing = [...new Set(leiSide.map(x => exchangeTo(x).toUpperCase()).filter(c => c !== 'RON' && !bought.has(c)))];
+  const standIn = leiSide.filter(x => { const c = exchangeTo(x).toUpperCase(); return missing.includes(c) || (c === 'RON' && missing.length); });   // "to RON" = changed back
+  return { rows: tx.filter(x => !exchangeTo(x) && ron(x)).concat(standIn), missing, changed: -sum(standIn, x => x.Amount), noRate: tx.filter(x => !exchangeTo(x) && !ron(x)).length };
+}
+function tripMoneyNote(t) {
+  const m = tripMoney(t);
+  return (m.missing.length ? `<p class="muted small">💱 Includes ${lei(m.changed)} changed into ${m.missing.map(esc).join(', ')}, standing in for what you bought with it. Import that currency's Revolut statement and the real payments replace it.</p>` : '')
+    + (m.noRate ? `<p class="muted small">💱 ${m.noRate} payment${m.noRate > 1 ? 's have' : ' has'} no rate yet and ${m.noRate > 1 ? 'are' : 'is'} not counted.</p>` : '');
+}
+const tripSpent = t => -sum(tripMoney(t).rows, x => x.Amount) + sum(tripItemsOf(t, 'extra'), i => i.Cost);
 const tripNights = t => t.Start && t.End && !t.Approx ? Math.max(0, days(t.End) - days(t.Start)) : 0;
 // When: exact dates, or only the month / year of an old trip you remember roughly.
 function tripWhen(t) {
@@ -1459,9 +1635,9 @@ const tq = t => esc(t.Trip).replace(/'/g, "\\'");
 const TRIP_PARTS = [
   ['total', '🧳', 'Whole trip, rough total', /^trip costs\b/i],
   ['cash', '💶', 'Cash, currency & top-ups', /cash withdrawal|exchanged|retragere|\batm\b|revolut travel|top-?up/i],
-  ['stay', '🛏️', 'Places to stay', /booking\.com|bkg\*|hotel|hostal|hostel|apartment|suites|airbnb|reservation|resort|camping|guest ?house|pensiune|cabana/i],
-  ['move', '✈️', 'Getting there & around', /\bair|wizz|ryanair|easyjet|aegean|ethiopian|klm|lingus|lufthansa|tarom|rail|train|trenitalia|cfr|flix|bus\b|itabus|terravision|ferry|traghett|caremar|uber|bolt|taxi|rental|rent a car|guerin|moto|distribusion|oasa|transport|viaggi|metro|\bstb\b|\beav\b|omv|\bmol\b|petrom|rompetrol|lukoil|share a ride|parking|parcare|rovinieta/i],
-  ['do', '🎟️', 'Things to do', /museum|museo|muzeu|park\b|getyourguide|klook|tiqets|\btour|tickets?\b|bilet|sotterranea|mortella|organismos|therme|\bspa\b|bookchon|surf|excursi/i],
+  ['stay', '🛏️', 'Places to stay', /booking\.com|bkg\*|hotel|hostal|hostel|apartment|suites|airbnb|reservation|resort|camping|\bhi usa\b|guest ?house|pensiune|cabana/i],
+  ['move', '✈️', 'Getting there & around', /\bair|\bflights?\b|wizz|ryanair|easyjet|aegean|ethiopian|klm|lingus|lufthansa|tarom|rail|train|trenitalia|cfr|flix|bus\b|itabus|terravision|ferry|traghett|caremar|uber|bolt|taxi|rental|rent a car|guerin|moto|distribusion|oasa|transport|viaggi|metro|\bmta\b|\bstb\b|\beav\b|omv|\bmol\b|petrom|rompetrol|lukoil|share a ride|parking|parcare|rovinieta/i],
+  ['do', '🎟️', 'Things to do', /museum|museo|muzeu|park\b|getyourguide|klook|tiqets|\btour|tickets?\b|\btix\b|bilet|sotterranea|mortella|organismos|therme|\bspa\b|bookchon|surf|excursi/i],
   ['food', '🍝', 'Food, drinks & the rest', null],
 ];
 function tripPart(text, cat) {
@@ -1471,12 +1647,39 @@ function tripPart(text, cat) {
   }
   return TRIP_PARTS[TRIP_PARTS.length - 1];
 }
-function tripBreakdown(t) {
-  const o = {};
-  TRIP_PARTS.forEach(p => o[p[0]] = 0);
-  tripTx(t).forEach(x => o[tripPart(x.Merchant + ' ' + x.Note, x.Category)[0]] -= +x.Amount || 0);
-  tripItemsOf(t, 'extra').forEach(i => o[tripPart(i.Title + ' ' + i.Notes, '')[0]] += +i.Cost || 0);
-  return o;
+// What a trip payment was for: the category you gave it. Travel and not-yet-sorted ones say little, so their text decides
+// (a hotel, a flight, a museum); what the text doesn't tell stays "Not sorted yet" or "Other travel".
+function tripKind(x) {
+  const c = x.Category || '', p = tripPart(x.Merchant + ' ' + (x.Note || ''), c), known = p !== TRIP_PARTS[TRIP_PARTS.length - 1];
+  if (known && (p[0] === 'move' && ['Public transport & taxi', 'Fuel'].includes(c) || !c || c === 'Unsorted' || c === 'Transfers' || catOf(c).Tag === 'travel')) return { e: p[1], n: p[2] };
+  if (c === 'Unsorted') return { e: '❓', n: 'Not sorted yet' };
+  if (!c) return { e: '✍️', n: 'Other costs' };
+  return catOf(c).Tag === 'travel' ? { e: '✈️', n: 'Other travel' } : { e: catOf(c).Emoji, n: c };
+}
+// The trip's graphs: what the money went on and, with exact dates, which day. They add up to the trip's total.
+function tripGraphs(t) {
+  PIC = { sets: [] };
+  const extra = tripItemsOf(t, 'extra').filter(i => +i.Cost).map(i => ({ _extra: i._row, Date: i.Date || '', Amount: -i.Cost, Merchant: i.Title, Note: i.Notes, Category: '', Currency: 'RON' }));
+  const rows = tripMoney(t).rows.concat(extra), by = {};
+  if (!rows.length) return '<div class="card"><span class="muted small">No costs linked yet.</span></div>';
+  rows.forEach(x => { const k = tripKind(x); (by[k.n] = by[k.n] || { n: k.n, e: k.e, rows: [] }).rows.push(x); });
+  const list = Object.values(by).map(k => Object.assign(k, { v: picSum(k.rows) })).filter(k => k.v > 0).sort((a, b) => b.v - a.v);
+  const total = sum(list, k => k.v), max = list.length ? list[0].v : 1;
+  const bars = `<h2>What you spent it on</h2><div class="card">${list.map(k => `<button class="picbar" onclick="picList(${picSet(k.n + ', ' + t.Trip, k.rows)})">
+      <span class="top"><span>${k.e} ${esc(k.n)}</span><span><span class="muted small">${Math.round(k.v / total * 100)}%</span> <b>${lei(k.v)}</b></span></span><span class="picb"><i style="width:${Math.max(.8, k.v / max * 100)}%"></i></span></button>`).join('')}
+    <p class="muted small" style="margin:8px 0 0">${by['Not sorted yet'] ? 'Tap ❓ Not sorted yet, then a payment, to give it a category. The bars follow.' : 'Tap a line to see its payments.'}</p></div>`;
+  const n = tripNights(t) + 1;
+  if (t.Approx || !t.Start || n > 31 || n < 2) return bars;
+  const inside = rows.filter(x => x.Date >= t.Start), before = rows.filter(x => !inside.includes(x));
+  const shift = (iso, k) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + k); return d.toISOString().slice(0, 10); };
+  const days_ = Array.from({ length: n }, (_, i) => shift(t.Start, i)), after = inside.filter(x => x.Date > days_[n - 1]);
+  const v = days_.map(d => picSum(inside.filter(x => x.Date === d))), dmax = Math.max(1, ...v), top = v.indexOf(Math.max(...v));
+  if (!v.some(x => x > 0)) return bars;
+  const line = (label, list_) => list_.length ? `<button class="picrow" onclick="picList(${picSet(label + ', ' + t.Trip, list_)})"><span class="grow">${label}</span><b>${lei(picSum(list_))}</b></button>` : '';
+  return bars + `<h2>Day by day</h2><div class="card"><div class="piccols">${v.map((x, i) => `<button aria-label="${fmt(days_[i])}: ${lei(x)}" onclick="picList(${picSet(fmt(days_[i]), inside.filter(y => y.Date === days_[i]))})">
+      <small>${x > 0 && (n <= 7 || i === top) ? Math.round(x).toLocaleString('ro-RO') : ''}</small><b style="height:${Math.max(0, x) / dmax * 120}px"></b>${+days_[i].slice(8)}</button>`).join('')}</div>
+    <div style="margin-top:8px">${line('Paid before the trip', before)}${line('Charged after the trip', after)}</div>
+    <p class="muted small" style="margin:4px 0 0">By the date on the bank statement, which can be a day or two after you paid.</p></div>`;
 }
 
 function tripStats(t) {
@@ -1553,17 +1756,19 @@ function viewTrip(t) {
     ${+t.Budget ? `<div style="margin-top:8px">${bar(s.cost / t.Budget * 100, s.cost > t.Budget ? 'var(--bad)' : 'var(--good)')}</div>` : ''}
     <div class="row" style="margin-top:8px" onclick="findTripPayments('${tq(t)}')"><span class="emo">🧾</span><div class="grow">
       <div>${paid ? lei(paid) + ' already paid' : 'Link payments to this trip'}</div><div class="muted small">${tripTx(t).length} bank payments linked. Tap to find more.</div></div></div>
+    ${tripMoneyNote(t)}
     <div class="seg">${segs.map(x => `<button class="${x[0] === seg ? 'on' : ''}" onclick="SEG.trip='${x[0]}';render()">${x[1]}</button>`).join('')}</div>
     <div class="inline"><input id="ti" placeholder="${{ plan: 'Add to itinerary…', booking: 'Add a booking/ticket…', todo: 'Add a to-do…', pack: 'Add to packing list…' }[seg]}">
       <button class="btn" onclick="if(val('ti'))add('TripItems',{Trip:'${tq(t)}',Type:'${seg}',Title:val('ti')},'Added ✓')">+</button></div>
     ${list || '<p class="muted">Nothing here yet.</p>'}
-    <p class="muted small">Tap an item to add a date, time, cost or booking reference.</p>`;
+    <p class="muted small">Tap an item to add a date, time, cost or booking reference.</p>
+    ${tripMoney(t).rows.length > 1 ? tripGraphs(t) : ''}`;
 }
 // The story of a past trip: route, what it cost and where the money went.
 function viewPastTrip(t) {
   const stops = tripItemsOf(t, 'stop').sort((a, b) => String(a.Date) < String(b.Date) ? -1 : 1);
   const extras = tripItemsOf(t, 'extra'), tx = tripTx(t).sort((a, b) => a.Date < b.Date ? -1 : 1);
-  const n = tripNights(t), spent = tripSpent(t), parts = tripBreakdown(t), top = Math.max(1, ...Object.values(parts));
+  const n = tripNights(t), spent = tripSpent(t);
   const who = tripWho(t), names = { both: 'Both of you', owner: D.settings.OwnerName || 'Owner', partner: D.settings.PartnerName || 'Partner' };
   return `<button class="back" onclick="go('trips')">‹ All trips</button>
     <div class="card hero" onclick="tripModal('${tq(t)}')"><div class="big">${esc(t.Emoji)}</div><div class="grow"><b style="font-size:19px">${esc(t.Trip)} ${t.Private === 'yes' ? '🔒' : ''}</b>
@@ -1581,9 +1786,8 @@ function viewPastTrip(t) {
       <span class="muted small">${i.Date ? fmt(i.Date) : ''}</span>${i.Notes ? `<div class="small">${esc(i.Notes)}</div>` : ''}</div></div>`).join('') || '<p class="muted small">No stops yet.</p>'}
     <div class="inline"><input id="ti" placeholder="Add a place you stayed…">
       <button class="btn" onclick="if(val('ti'))add('TripItems',{Trip:'${tq(t)}',Type:'stop',Title:val('ti')},'Added ✓')">+</button></div>
-    <h2>Where the money went</h2>
-    <div class="card">${TRIP_PARTS.filter(p => parts[p[0]]).map(p => `<div class="partline"><span>${p[1]} ${p[2]}</span><b>${lei(parts[p[0]])}</b></div>
-      ${bar(parts[p[0]] / top * 100, 'var(--b' + (TRIP_PARTS.indexOf(p) + 1) + ')')}`).join('') || '<span class="muted small">No costs linked yet.</span>'}</div>
+    ${tripGraphs(t)}
+    ${tripMoneyNote(t)}
     ${extras.length ? `<h2>Not in the bank files</h2>${extras.map(i => `<div class="row" onclick="tripItemModal(${i._row})"><span class="emo">✍️</span>
       <div class="grow"><div>${esc(i.Title)}</div><div class="muted small">${esc(i.Notes)}</div></div><b>${lei(i.Cost)}</b></div>`).join('')}` : ''}
     <div class="btns"><button class="btn ghost" onclick="findTripPayments('${tq(t)}')">🧾 Find payments</button>
@@ -1614,7 +1818,7 @@ function findTripPayments(name) {
   openModal(`<h3>Payments for ${esc(name)}</h3><p class="muted small">Ticked: paid during the trip. Unticked: travel payments from the months before. Check what belongs here.</p>
     ${cand.map(x => { const on = x.Trip === name || (!x.Trip && x.Date >= t.Start);
       return `<label class="pick"><input type="checkbox" data-r="${x._row}" ${on ? 'checked' : ''}><span class="grow">${esc(x.Merchant || x.Category)}<br>
-        <span class="muted small">${fmt(x.Date)}, ${esc(x.Category)}</span></span><b>${(+x.Amount).toLocaleString('ro-RO')}</b></label>`; }).join('') || '<p class="muted">No payments found in these dates.</p>'}
+        <span class="muted small">${fmt(x.Date)}, ${esc(x.Category)}</span></span><b>${amtTxt(x)}</b></label>`; }).join('') || '<p class="muted">No payments found in these dates.</p>'}
     <div class="btns"><button class="btn" onclick="saveTripPayments()">Save</button></div>`);
 }
 function saveTripPayments() {
@@ -2569,6 +2773,7 @@ function customiseModal() {
     <label>Company tab name</label><input id="cu3" value="${esc(s.SrlName || 'SRL')}" placeholder="e.g. your company name">
     <label>Hobbies tab name</label><input id="cu4" value="${esc(s.ProjectsName || 'Hobbies')}">
     <label>Weather city</label><select id="cu5">${Object.keys(CITIES).map(c => `<option ${c === city() ? 'selected' : ''}>${c}</option>`).join('')}</select>
+    <p class="muted small">Bank payments use the official BNR rate of their day by themselves. The rates below are for your balances, the wishlist and currencies BNR doesn't list.</p>
     <label>EUR to lei rate</label><input id="cu6" type="number" inputmode="decimal" step="0.01" value="${eur()}">
     <label>Other currencies (optional, lei for 1 unit)</label><input id="cu7" value="${esc(s.OtherRates || '')}" placeholder="e.g. GBP 5.86, USD 4.40">
     <label>Ask me about every payment for the next … imports (0 = sort automatically)</label><input id="cu8" type="number" inputmode="numeric" min="0" step="1" value="${s.ReviewImports === undefined || s.ReviewImports === '' ? 5 : +s.ReviewImports || 0}">
@@ -3589,7 +3794,7 @@ function viewEvents() {
     ${sec('Added for later', L.later)}
     ${L.marked.length + L.workshops.length + L.picks.length + L.more.length + L.later.length ? '' : `<p class="muted">Nothing yet. 🌿 ${D.role === 'owner' ? 'Tap ⚙️ → Look now, or wait for ' + dayName + '.' : 'The list comes on ' + dayName + '.'}</p>`}
     ${L.skipped.length ? (SEG.evSkip ? sec('Skipped', L.skipped) : `<p><button class="back" onclick="SEG.evSkip=1;render()">Show what you skipped (${L.skipped.length})</button></p>`) : ''}
-    ${D.role === 'owner' && info ? `<p class="muted small" style="margin-top:20px">Last look: ${fmt(String(info.at).slice(0, 10))}, ${info.added} new. ${(info.sources || []).map(s => esc(s.name) + ' ' + (s.err && !s.found ? '⚠️' : s.found)).join(' · ')}</p>` : ''}
+    ${D.role === 'owner' && info ? `<p class="muted small" style="margin-top:20px">Last look: ${fmt(String(info.at).slice(0, 10))}, ${info.error ? '⚠️ it failed: ' + esc(info.error) : info.added + ' new.'} ${evHealth().map(s => esc(s.name) + ' ' + (s.wait ? '(not read yet)' : s.err && !s.found ? '⚠️' : s.found)).join(' · ')}</p>` : ''}
     <p class="muted small" style="margin-top:${D.role === 'owner' && info ? 4 : 24}px">🤝 You share this list with ${D.role === 'owner' ? 'your partner' : 'the owner'}. Each of you has your own Going / Maybe / Skip.</p>`;
 }
 
@@ -3645,7 +3850,7 @@ function eventSettings() {
       <label>Sites to read (one per line; start a line with # to pause it)</label>
       <textarea id="evsrc" rows="5" style="font-size:13px">${esc(s.EventSources || '')}</textarea>
       <p class="muted small">Works with sites that show events in the standard format most ticket sites use, calendar links (.ics, a Meetup group's "events/ical"), event lists in .json and online shops that sell workshop places (WooCommerce: add /wp-json/wc/store/v1/products?search=workshop to the shop's address; Shopify: /collections/all.atom), site maps whose addresses carry dates (/sitemap.xml) and WordPress news posts (/wp-json/wp/v2/posts?search=atelier). Add " | craft" or " | food" after a workshop place's address so all it lists counts as that kind.</p>
-      ${info ? `<p class="muted small">Last look ${fmt(String(info.at).slice(0, 10))}: ${(info.sources || []).map(x => `${esc(x.name)}: ${x.found} found, ${x.kept} kept${x.err ? ' ⚠️ ' + esc(x.err) : ''}`).join('<br>')}</p>` : ''}` : ''}
+      ${info ? `<p class="muted small">Last look ${fmt(String(info.at).slice(0, 10))}${info.error ? ' ⚠️ failed: ' + esc(info.error) : ''}:<br>${evHealth().map(x => x.wait ? `${esc(x.name)}: not read yet, tap Look now` : `${esc(x.name)}: ${x.found} found, ${x.kept} kept${x.err ? ' ⚠️ ' + esc(x.err) : ''}`).join('<br>')}</p>` : ''}` : ''}
     <div class="btns"><button class="btn" id="evsave" onclick="saveEventSettings()">Save</button>
       ${own ? `<button class="btn ghost" id="evlook" onclick="lookForEvents()">Look now</button>` : ''}</div>`);
 }
@@ -3668,6 +3873,14 @@ async function saveEventSettings() {
   closeModal(); render();
   toast(keys.some(k => /Hide|Sources/.test(k)) || (own && keys.includes('EventInterests')) ? 'Saved ✓ Tap Look now to use it right away' : 'Saved ✓');
 }
+// Every site in your list with what the last look found there; a site added since then shows as not read yet.
+function evHealth() {
+  const info = D.eventsInfo || {}, got = info.sources || [];
+  const name = u => String(u).replace(/^https?:\/\/(www\.|m\.)?/i, '').split(/[/?#]/)[0];
+  const set = String(D.settings.EventSources || '').split(String.fromCharCode(10)).map(x => x.trim()).filter(x => x && x[0] !== '#')
+    .map(x => name(x.split(' | ')[0]));
+  return got.concat(set.filter(n => !got.some(g => g.name === n)).map(n => ({ name: n, wait: true })));
+}
 async function lookForEvents() {
   const btn = $('#evlook');
   if (btn) { btn.disabled = true; btn.textContent = 'Looking… (up to a minute)'; }
@@ -3675,7 +3888,8 @@ async function lookForEvents() {
   if (btn) { btn.disabled = false; btn.textContent = 'Look now'; }
   if (!r) return;
   closeModal();
-  toast(r.added ? r.added + ' new event' + (r.added === 1 ? '' : 's') + ' 🎟️' : 'Nothing new right now');
+  const bad = (r.sources || []).filter(s => s.err && !s.found).length;
+  toast((r.added ? r.added + ' new 🎟️' : 'Nothing new right now') + (bad ? ' · ⚠️ ' + bad + ' site' + (bad === 1 ? '' : 's') + ' not read (see ⚙️)' : ''));
   await load();
 }
 
@@ -4104,6 +4318,9 @@ const MOCK = (() => {
     transactions: [
       { _row: 2, Date: off(-1), Amount: -186.4, Currency: 'RON', Merchant: 'KAUFLAND BUCURESTI', Category: 'Groceries', Account: 'Banca Transilvania' },
       { _row: 40, Date: off(-1), Amount: -20, Currency: 'EUR', Merchant: 'AMAZON.DE', Category: 'Other', Account: 'Revolut' },
+      { _row: 41, Date: off(-57), Amount: -14.5, Currency: 'USD', Rate: 4.92, Merchant: 'Corner Cafe', Category: 'Unsorted', Account: 'Revolut', Trip: 'Sicily' },
+      { _row: 42, Date: off(-57), Amount: 100, Currency: 'USD', Rate: 4.92, Merchant: 'Exchanged to USD', Category: 'Transfers', Account: 'Revolut' },
+      { _row: 43, Date: off(-57), Amount: -300, Currency: 'RON', Merchant: 'Exchanged to KRW', Category: 'Transfers', Account: 'Revolut', Trip: 'Sicily' },
       { _row: 3, Date: off(-2), Amount: -62, Currency: 'RON', Merchant: 'GLOVO', Category: 'Eating out', Account: 'Revolut' },
       { _row: 4, Date: off(-3), Amount: -250, Currency: 'RON', Merchant: 'OMV PETROM', Category: 'Fuel', Account: 'Banca Transilvania' },
       { _row: 5, Date: off(-4), Amount: -89, Currency: 'RON', Merchant: 'ALTEX ROMANIA SRL', Category: 'Unsorted', Account: 'Banca Transilvania' },
