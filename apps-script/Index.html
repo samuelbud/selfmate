@@ -251,9 +251,14 @@
   .sleep { display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 3px; }
   .sleep button { padding: 8px 0; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 13px; min-width: 0; }
   .sleep button.on { background: #6FA3B5; color: #fff; border-color: transparent; font-weight: 600; }
-  /* Trip graphs */
-  :root { --p1: #3F8F4F; }
-  @media (prefers-color-scheme: dark) { :root { --p1: #4FA05E; } }
+  /* Charts (trips and Money). --s1..6: pie colours in an order that colour-blind eyes can tell apart; --s0: the smaller ones */
+  :root { --p1: #3F8F4F; --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s0: #A9B5A5; }
+  @media (prefers-color-scheme: dark) { :root { --p1: #4FA05E; --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s0: #66776B; } }
+  .pie { display: block; width: 210px; max-width: 100%; margin: 6px auto 12px; } .pie path, .pie circle { stroke: var(--card); stroke-width: 2; cursor: pointer; }
+  .picrow > i { width: 12px; height: 12px; border-radius: 4px; flex: none; }
+  .tree { position: relative; height: 300px; margin-bottom: 8px; }
+  .tree button { position: absolute; padding: 0; } .tree button > span { position: absolute; inset: 1.5px; border-radius: 8px; padding: 6px 8px; overflow: hidden; text-align: left; color: var(--ink); display: flex; flex-direction: column; font-size: 12.5px; line-height: 1.25; }
+  .tree em { font-style: normal; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .tree em.two { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; flex: none; } .tree b { white-space: nowrap; }
   .picbar { display: block; width: 100%; text-align: left; padding: 8px 0; } .picbar .top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; margin-bottom: 6px; }
   .picb { display: block; } .picb i { display: block; height: 8px; background: var(--p1); border-radius: 0 4px 4px 0; }
   .picrow { display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px 0; text-align: left; }
@@ -1180,6 +1185,62 @@ let PIC = { sets: [] };
 const picSet = (title, rows) => PIC.sets.push({ title, rows }) - 1;
 const picSum = rows => -sum(rows, t => t.Amount);
 const catLabel = c => c === 'Unsorted' ? 'Not sorted yet' : c;
+// The chart types to choose from. The choice is kept on this phone, separately for trips and for Money.
+const CHARTS = { blocks: 'Blocks', bars: 'Bars', pie: 'Pie', tree: 'Tree' };
+function chartOf(where, types) {
+  let c = SEG['chart-' + where];
+  if (!c) try { c = localStorage.getItem('selfmate_chart_' + where); } catch (e) { /* storage blocked: the first type */ }
+  return types.includes(c) ? c : types[0];
+}
+function setChart(where, c) {
+  SEG['chart-' + where] = c;
+  try { localStorage.setItem('selfmate_chart_' + where, c); } catch (e) { /* storage blocked: kept until the app closes */ }
+  render();
+}
+const chartSeg = (where, types) => `<div class="seg" role="group" aria-label="Chart type">${types.map(c => `<button class="${c === chartOf(where, types) ? 'on' : ''}" aria-pressed="${c === chartOf(where, types)}" onclick="setChart('${where}','${c}')">${CHARTS[c]}</button>`).join('')}</div>`;
+// Squarified treemap: rows of tiles as close to square as possible. Gives each item x, y, w, h in a W by H box.
+function treeLayout(items, W, H) {
+  const k = W * H / sum(items, i => i.v), out = [];
+  let x = 0, y = 0, w = W, h = H, left = items.slice();
+  while (left.length) {
+    const side = Math.min(w, h), worst = n => { const a = left.slice(0, n).map(i => i.v * k), t = sum(a, v => v); return Math.max(side * side * a[0] / (t * t), t * t / (side * side * a[n - 1])); };
+    let n = 1;
+    while (n < left.length && worst(n + 1) <= worst(n)) n++;
+    const row = left.slice(0, n), thick = sum(row, i => i.v * k) / side;
+    let at = 0;
+    row.forEach(i => { const len = i.v * k / thick; out.push(w >= h ? { i, x, y: y + at, w: thick, h: len } : { i, x: x + at, y, w: len, h: thick }); at += len; });
+    if (w >= h) { x += thick; w -= thick; } else { y += thick; h -= thick; }
+    left = left.slice(n);
+  }
+  return out;
+}
+// One chart from a list of { e: emoji, n: name, v: lei, rows, tap: what a tap does, note }
+function picChart(type, list) {
+  const items = list.filter(k => k.v > 0).sort((a, b) => b.v - a.v), total = sum(items, k => k.v);
+  if (!items.length) return '';
+  const pct = v => { const p = v / total * 100; return p < 1 ? '<1%' : Math.round(p) + '%'; };
+  const name = k => k.e + ' ' + esc(k.n), tip = k => esc(k.n) + ': ' + lei(k.v) + ', ' + pct(k.v).replace('<', 'under ');
+  const row = (k, dot) => `<button class="picrow" onclick="${k.tap}">${dot ? `<i style="background:var(--s${dot})"></i>` : ''}<span class="grow">${name(k)}</span><span class="muted small">${pct(k.v)}</span><b>${lei(k.v)}</b></button>`;
+  const rest = few => ({ e: '', n: few.length + ' smaller ones', v: sum(few, k => k.v), tap: `picList(${picSet('Smaller ones', few.flatMap(k => k.rows))})` });
+  if (type === 'pie') {
+    const top = items.length > 7 ? 6 : Math.min(items.length, 6), few = items.slice(top);
+    const parts = items.slice(0, top).map((k, i) => Object.assign({ c: i + 1 }, k)).concat(few.length ? Object.assign({ c: 0 }, rest(few)) : []);
+    let a = -Math.PI / 2;
+    const pt = r => (100 + 98 * Math.cos(r)).toFixed(2) + ' ' + (100 + 98 * Math.sin(r)).toFixed(2);
+    const slices = parts.map(k => { const b = a + k.v / total * 2 * Math.PI, fill = `fill="var(--s${k.c})" onclick="${k.tap}"><title>${tip(k)}</title>`;
+      const p = parts.length === 1 ? `<circle cx="100" cy="100" r="98" ${fill}</circle>` : `<path d="M100 100L${pt(a)}A98 98 0 ${b - a > Math.PI ? 1 : 0} 1 ${pt(b)}Z" ${fill}</path>`;
+      a = b; return p; }).join('');
+    return `<svg class="pie" viewBox="0 0 200 200" aria-hidden="true">${slices}</svg>${items.map((k, i) => row(k, i < top ? i + 1 : '0')).join('')}`;
+  }
+  if (type === 'tree') {
+    const tiny = items.filter(k => k.v / total < .015), few = tiny.length > 1 ? tiny : [];
+    const tiles = treeLayout(items.filter(k => !few.includes(k)).concat(few.length ? rest(few) : []), 310, 300), named = t => t.w >= 70 && t.h >= 42;
+    const bare = tiles.filter(t => !named(t)).flatMap(t => few.length && t.i.n === few.length + ' smaller ones' ? few : [t.i]);
+    return `<div class="tree">${tiles.map((t, i) => `<button aria-label="${tip(t.i)}" title="${tip(t.i)}" style="left:${t.x / 3.1}%;top:${t.y / 3}%;width:${t.w / 3.1}%;height:${t.h / 3}%" onclick="${t.i.tap}"><span style="background:${BLOCKS[i % BLOCKS.length]}">${named(t) ? `<em${t.h >= 84 ? ' class="two"' : ''}>${name(t.i)}</em><b>${lei(t.i.v)}</b>${t.h >= 62 ? `<small>${pct(t.i.v)}</small>` : ''}` : t.w >= 34 && t.h >= 30 ? t.i.e : ''}</span></button>`).join('')}</div>${bare.map(k => row(k)).join('')}`;
+  }
+  return items.map(k => `<button class="picbar" onclick="${k.tap}"><span class="top"><span>${name(k)}</span><span><span class="muted small">${k.note ? k.note + ', ' : ''}${pct(k.v)}</span> <b>${lei(k.v)}</b></span></span>
+    <span class="picb"><i style="width:${Math.max(.8, k.v / items[0].v * 100)}%"></i></span></button>`).join('');
+}
 function picList(i) {
   const s = PIC.sets[i], rows = s.rows.slice().sort((a, b) => a.Date < b.Date ? 1 : -1);
   openModal(`<h3>${esc(s.title)}</h3><p class="muted">${lei(picSum(rows))}, ${rows.length} payment${rows.length === 1 ? '' : 's'}</p>
@@ -1191,9 +1252,15 @@ function viewMoney() {
   const uns = D.transactions.filter(t => t.Category === 'Unsorted');
   const month = SEG.month || monthKey(0), year = month.slice(0, 4);
   const thisMonth = D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(month));
-  const groups = {};
-  thisMonth.forEach(t => { const g = onTrip(t) ? '✈️ Trips' : catOf(t.Category).Group; groups[g] = (groups[g] || 0) - t.Amount; });
-  const gs = Object.entries(groups).sort((a, b) => b[1] - a[1]), max = gs.length ? gs[0][1] : 1, total = sum(gs, g => g[1]);
+  PIC = { sets: [] };
+  const byCat = (SEG.money || 'cat') === 'cat', parts = {}, total = -sum(thisMonth, t => t.Amount);
+  thisMonth.forEach(t => { const trip = onTrip(t), k = byCat ? (trip ? 'trip:' + t.Trip : t.Category) : (trip ? '✈️ Trips' : catOf(t.Category).Group); (parts[k] = parts[k] || []).push(t); });
+  const list = Object.entries(parts).map(([k, rows]) => {
+    const trip = byCat && k.startsWith('trip:') && D.trips.find(x => x.Trip === k.slice(5)), v = picSum(rows), guide = byCat && !trip ? +catOf(k).MonthlyTarget || 0 : 0;
+    return trip ? { e: esc(trip.Emoji || '✈️'), n: trip.Trip, v, rows, tap: `go('trips','${tq(trip)}')` }
+      : byCat ? { e: catOf(k).Emoji, n: catLabel(k), v, rows, note: guide ? (v > guide ? 'over ' : '') + 'guide ' + lei(guide) : '', tap: `catModal('${esc(k).replace(/'/g, "\\'")}')` }
+      : { e: '', n: k, v, rows, tap: `picList(${picSet(k, rows)})` }; });
+  const types = byCat ? ['blocks', 'bars', 'pie', 'tree'] : ['bars', 'pie', 'tree'], chart = chartOf('money', types);
   const months = Array.from({ length: 12 }, (_, i) => year + '-' + String(i + 1).padStart(2, '0'));
   const mt = months.map(m => -sum(D.transactions.filter(t => spendTx(t) && String(t.Date).startsWith(m)), t => t.Amount));
   const mmax = Math.max(1, ...mt);
@@ -1211,9 +1278,9 @@ function viewMoney() {
       ${uns.length > 5 ? `<p class="muted small">${uns.length - 5} more after these. Each answer teaches SelfMate a rule.</p>` : ''}` : ''}
     <h2>Where it went</h2>
     <div class="seg">${[['cat', 'By category'], ['group', 'By group']].map(x => `<button class="${x[0] === (SEG.money || 'cat') ? 'on' : ''}" onclick="SEG.money='${x[0]}';render()">${x[1]}</button>`).join('')}</div>
-    <div>${(SEG.money || 'cat') === 'cat' ? catBlocks(month) + '<p class="muted small">Bigger block, more money. Tap one for its history, transactions and a monthly guide amount. A trip is one block: tap it to see what it went on.</p>'
-      : gs.length ? '<div class="card">' + gs.map((g, i) => `<div class="barrow"><div class="top"><span>${esc(g[0])}</span><b>${lei(g[1])}</b></div>
-      ${bar(g[1] / max * 100, GROUP_COLORS[i % GROUP_COLORS.length])}</div>`).join('') + '</div>' : '<p class="muted">No spending yet this month.</p>'}</div>
+    ${chartSeg('money', types)}
+    <div>${chart === 'blocks' || !list.length ? catBlocks(month) : '<div class="card">' + picChart(chart, list) + '</div>'}
+      <p class="muted small">${byCat ? 'Tap a category for its history, payments and a monthly guide amount. A trip is one part: tap it to see what it went on.' : 'Tap a group to see its payments.'}</p></div>
     <div class="btns" style="margin-top:14px"><button class="btn" onclick="quickAdd()">+ Quick add</button><button class="btn ghost" onclick="importModal()">⬆ Import statement</button></div>
     <button class="askbar" style="margin-top:8px" onclick="askModal()">🔍 Ask about your money, e.g. "car this year"</button>
     <h2>Your ${year}, month by month</h2>
@@ -1247,10 +1314,16 @@ function catChips(onclick) {
   return `<div class="chips">${cats.map(c => `<button class="chip" onclick="${onclick}('${esc(c.Category).replace(/'/g, "\\'")}')">${c.Emoji} ${esc(c.Category)}</button>`).join('')}
     <button class="chip" onclick="newCategoryFor(window.${onclick === 'pickTx' ? '_tx' : '_ans'}, val('kw'))">➕ New category</button></div>`;
 }
+// An unsorted trip payment the trip page already recognises (a hostel, a train…): one tap keeps it there, as Travel.
+function keepKind(t) {
+  const k = t.Category === 'Unsorted' && onTrip(t) ? tripKind(t) : null, cat = tagged('travel')[0];
+  return k && cat && k.n !== 'Not sorted yet' ? `<button class="btn wide" style="margin-top:8px" onclick="act('answer',{row:${t._row},keyword:'',category:'${esc(cat).replace(/'/g, "\\'")}'},'Saved ✓')">✓ Keep as ${k.e} ${esc(k.n)}</button>
+    <p class="muted small" style="margin:4px 0 0">Saved as ${esc(cat)}. On the ${esc(t.Trip)} page it stays under ${esc(k.n)}.</p>` : '';
+}
 function unsortedCard(t) {
   return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(t.Merchant || '(no description)')}</b>
     <b>${amtTxt(t)}</b></div><div class="muted small">${fmt(t.Date)}, ${esc(t.Account)}</div>
-    <button class="btn ghost" style="margin-top:8px;width:100%" onclick="answerModal(${t._row})">Choose category</button></div>`;
+    ${keepKind(t)}<button class="btn ghost" style="margin-top:8px;width:100%" onclick="answerModal(${t._row})">Choose category</button></div>`;
 }
 function answerModal(row) {
   const t = D.transactions.find(x => x._row === row);
@@ -1264,7 +1337,8 @@ function pickAnswer(cat) { act('answer', { row: window._ans, keyword: val('kw'),
 function txModal(row) {
   const t = D.transactions.find(x => x._row === row);
   window._tx = row;
-  openModal(`<h3>${esc(t.Merchant || t.Category)}</h3><div class="muted">${fmt(t.Date)}, ${amtTxt(t)}, now: ${esc(t.Category)}</div>
+  openModal(`<h3>${esc(t.Merchant || t.Category)}</h3><div class="muted">${fmt(t.Date)}, ${amtTxt(t)}, now: ${esc(catLabel(t.Category))}</div>
+    ${keepKind(t)}
     <label>Trip</label><select onchange="setTxTrip(${row}, this.value)"><option value="">Not part of a trip</option>
       ${D.trips.slice().sort((a, b) => String(a.Start) < String(b.Start) ? 1 : -1).map(x => `<option value="${esc(x.Trip)}" ${x.Trip === t.Trip ? 'selected' : ''}>${esc(x.Emoji)} ${esc(x.Trip)}</option>`).join('')}</select>
     <label>Also remember for merchants containing (optional)</label><input id="kw" value="">
@@ -1530,10 +1604,10 @@ function tripGraphs(t) {
   if (!rows.length) return '<div class="card"><span class="muted small">No costs linked yet.</span></div>';
   rows.forEach(x => { const k = tripKind(x); (by[k.n] = by[k.n] || { n: k.n, e: k.e, rows: [] }).rows.push(x); });
   const list = Object.values(by).map(k => Object.assign(k, { v: picSum(k.rows) })).filter(k => k.v > 0).sort((a, b) => b.v - a.v);
-  const total = sum(list, k => k.v), max = list.length ? list[0].v : 1;
-  const bars = `<h2>What you spent it on</h2><div class="card">${list.map(k => `<button class="picbar" onclick="picList(${picSet(k.n + ', ' + t.Trip, k.rows)})">
-      <span class="top"><span>${k.e} ${esc(k.n)}</span><span><span class="muted small">${Math.round(k.v / total * 100)}%</span> <b>${lei(k.v)}</b></span></span><span class="picb"><i style="width:${Math.max(.8, k.v / max * 100)}%"></i></span></button>`).join('')}
-    <p class="muted small" style="margin:8px 0 0">${by['Not sorted yet'] ? 'Tap ❓ Not sorted yet, then a payment, to give it a category. The bars follow.' : 'Tap a line to see its payments.'}</p></div>`;
+  list.forEach(k => { k.tap = `picList(${picSet(k.n + ', ' + t.Trip, k.rows)})`; });
+  const types = ['bars', 'pie', 'tree'];
+  const bars = `<h2>What you spent it on</h2>${chartSeg('trip', types)}<div class="card">${picChart(chartOf('trip', types), list)}
+    <p class="muted small" style="margin:8px 0 0">${by['Not sorted yet'] ? 'Tap ❓ Not sorted yet, then a payment, to give it a category. The chart follows.' : 'Tap any part to see its payments.'}</p></div>`;
   const n = tripNights(t) + 1;
   if (t.Approx || !t.Start || n > 31 || n < 2) return bars;
   const inside = rows.filter(x => x.Date >= t.Start), before = rows.filter(x => !inside.includes(x));
