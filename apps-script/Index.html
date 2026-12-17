@@ -1627,6 +1627,29 @@ function tripStats(t) {
   const part = type => { const a = it.filter(i => i.Type === type); return { n: a.length, done: a.filter(i => yes(i.Done)).length }; };
   return { it, todo: part('todo'), pack: part('pack'), book: part('booking'), cost: sum(it, i => i.Cost) };
 }
+// A trip against its budget, twice: day-to-day spending (Budget), and the whole trip (Budget + BudgetStay: flights and places to stay).
+// What you really paid as soon as something is paid; until then the costs you typed in the plan.
+const FLIGHT = /\bflights?\b|airlines?\b|airways|wizz|ryanair|easyjet|\bklm\b|lingus|lufthansa|tarom/i;
+function isBigCost(x) {
+  const k = tripKind(x).n, text = x.Merchant + ' ' + (x.Note || '');
+  return k === 'Places to stay' || (k === 'Getting there & around' && FLIGHT.test(text)) || (!x.Category && /accommodation|cazare/i.test(text));
+}
+function tripBudget(t) {
+  const items = list => list.filter(i => +i.Cost).map(i => ({ Amount: -i.Cost, Merchant: i.Title, Category: '' }));
+  const paid = tripMoney(t).rows.concat(items(tripItemsOf(t, 'extra'))), real = paid.length > 0;
+  const rows = real ? paid : items(D.tripitems.filter(i => i.Trip === t.Trip)), all = picSum(rows), big = picSum(rows.filter(isBigCost));
+  return { real, all, day: all - big, dayMax: +t.Budget || 0, allMax: +t.Budget && +t.BudgetStay ? +t.Budget + +t.BudgetStay : 0 };
+}
+function budgetLines(t) {
+  const b = tripBudget(t);
+  if (!+t.Budget && !+t.BudgetStay) return '';
+  const line = (name, v, max, ask) => { const over = Math.round(v) > max;
+    return `<div style="padding:6px 0"><div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px"><span>${name}</span><span style="white-space:nowrap"><b>${lei(v)}</b>${max ? ` <span class="muted small">of ${lei(max)}</span>` : ''}</span></div>
+      ${max ? bar(v / max * 100, over ? 'var(--bad)' : 'var(--good)') + `<div class="small" style="margin-top:4px;color:${over ? 'var(--bad)' : 'var(--muted)'}">${over ? lei(v - max) + ' over' : lei(max - v) + (isPast(t) ? ' under' : ' left')}</div>` : `<div class="muted small">${ask}</div>`}</div>`; };
+  return `<h2>${b.real ? 'Spent' : 'Planned'} against your budget</h2><div class="card" style="cursor:pointer" onclick="tripModal('${tq(t)}')">
+    ${line('Day to day', b.day, b.dayMax, 'Tap to set a day-to-day budget.')}
+    ${line('Whole trip, with flights and places to stay', b.all, b.allMax, +t.Budget ? 'Tap to add what you expected for flights and places to stay.' : 'Needs both budgets. Tap to add them.')}</div>`;
+}
 function tripCard(t) {
   const s = tripStats(t), n = t.Start ? days(t.Start) : null;
   const ready = (s.todo.done + s.book.done) / Math.max(1, s.todo.n + s.book.n);
@@ -1635,7 +1658,7 @@ function tripCard(t) {
     <div class="info"><b>${esc(t.Trip)} ${t.Private === 'yes' ? '🔒' : ''}</b>
       <div>${t.Start ? fmt(t.Start) + (t.End ? ' to ' + fmt(t.End) : '') : esc(t.Notes || 'Set dates')}</div>
       <div class="seeds">${Array.from({ length: 8 }, (_, i) => `<i class="${i < Math.round(ready * 8) ? 'on' : ''}"></i>`).join('')}</div>
-      <div>${s.todo.done}/${s.todo.n} to-dos, ${s.book.done}/${s.book.n} booked, ${s.pack.done}/${s.pack.n} packed${+t.Budget ? `, ${lei(s.cost)} of ${lei(t.Budget)}` : ''}</div></div>
+      <div>${s.todo.done}/${s.todo.n} to-dos, ${s.book.done}/${s.book.n} booked, ${s.pack.done}/${s.pack.n} packed${+t.Budget ? `, ${lei(tripBudget(t).day)} of ${lei(t.Budget)} day to day` : ''}</div></div>
     <div class="when">${n !== null && n >= 0 ? `<span class="pill p-good">in ${n}d</span>` : ''}</div></div>`;
 }
 // A past trip is a pressed postcard: the route, the nights and what it cost.
@@ -1692,8 +1715,8 @@ function viewTrip(t) {
       <div class="muted small">${t.Start ? fmt(t.Start) + (t.End ? ' → ' + fmt(t.End) : '') + (days(t.Start) >= 0 ? ', in ' + days(t.Start) + ' days' : '') : 'Tap to set dates & budget'}</div></div></div>
     <div class="tiles"><div class="tile"><b>${s.todo.done}/${s.todo.n}</b><span>to-dos</span></div>
       <div class="tile"><b>${s.book.done}/${s.book.n}</b><span>booked</span></div>
-      <div class="tile"><b>${lei(s.cost)}</b><span>${+t.Budget ? 'of ' + lei(t.Budget) : 'planned'}</span></div></div>
-    ${+t.Budget ? `<div style="margin-top:8px">${bar(s.cost / t.Budget * 100, s.cost > t.Budget ? 'var(--bad)' : 'var(--good)')}</div>` : ''}
+      <div class="tile"><b>${lei(paid || s.cost)}</b><span>${paid ? isPast(t) ? 'spent' : 'paid so far' : 'planned'}</span></div></div>
+    ${budgetLines(t)}
     <div class="row" style="margin-top:8px" onclick="findTripPayments('${tq(t)}')"><span class="emo">🧾</span><div class="grow">
       <div>${paid ? lei(paid) + ' already paid' : 'Link payments to this trip'}</div><div class="muted small">${tripTx(t).length} bank payments linked. Tap to find more.</div></div></div>
     ${tripMoneyNote(t)}
@@ -1721,6 +1744,7 @@ function viewPastTrip(t) {
       <div class="tile"><b>${lei(spent)}</b><span>in total</span></div>
       <div class="tile"><b>${lei(spent / (n + 1))}</b><span>per day</span></div></div>`}
     ${t.Notes ? `<p class="muted small">${esc(t.Notes)}</p>` : ''}
+    ${budgetLines(t)}
     <h2>The route</h2>
     ${stops.map(i => `<div class="stop" onclick="tripItemModal(${i._row})"><i></i><div class="grow"><b>${esc(i.Title)}</b>
       <span class="muted small">${i.Date ? fmt(i.Date) : ''}</span>${i.Notes ? `<div class="small">${esc(i.Notes)}</div>` : ''}</div></div>`).join('') || '<p class="muted small">No stops yet.</p>'}
@@ -1784,7 +1808,8 @@ function tripModal(name) {
     <label>Countries (names or codes, separated by commas)</label><input id="tc" value="${esc(tripCountries(t).map(c => COUNTRY[c].name).join(', '))}" placeholder="Italy, Greece">
     <label>Who went</label><select id="tw">${[['', 'Both of us'], ['owner', 'Only ' + (s.OwnerName || 'the owner')], ['partner', 'Only ' + (s.PartnerName || 'my partner')]]
       .map(o => `<option value="${o[0]}" ${o[0] === (who === 'both' ? '' : who) ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>
-    <label>Budget (lei)</label><input id="tb" type="number" inputmode="decimal" value="${esc(t.Budget)}">
+    <label>Day-to-day budget (lei): food, local transport, tickets, shopping</label><input id="tb" type="number" inputmode="decimal" value="${+t.Budget || ''}">
+    <label>Expected for flights and places to stay (lei)</label><input id="tbs" type="number" inputmode="decimal" value="${+t.BudgetStay || ''}">
     <label>Notes</label><input id="tno" value="${esc(t.Notes)}">
     ${D.role === 'owner' ? `<label><input id="tp" type="checkbox" style="width:auto" ${t.Private === 'yes' ? 'checked' : ''}> 🔒 Private trip (hidden from partner)</label>` : ''}
     <div class="btns"><button class="btn" onclick="saveTrip(${name ? t._row : 0})">Save</button></div>`);
@@ -1798,7 +1823,7 @@ function parseCountries(text) {
 function saveTrip(row) {
   const pc = parseCountries(val('tc'));
   if (pc.bad.length) return toast('⚠️ Unknown country: ' + pc.bad.join(', '));
-  const v = { Emoji: val('te'), Start: val('ts'), End: val('tt'), Budget: +val('tb') || 0, Notes: val('tno'), Countries: pc.codes.join(','), Who: val('tw') };
+  const v = { Emoji: val('te'), Start: val('ts'), End: val('tt'), Budget: +val('tb') || 0, BudgetStay: +val('tbs') || 0, Notes: val('tno'), Countries: pc.codes.join(','), Who: val('tw') };
   const p = document.getElementById('tp'), a = document.getElementById('ta');
   if (p) v.Private = p.checked ? 'yes' : '';
   if (a) v.Approx = a.value;

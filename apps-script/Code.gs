@@ -43,7 +43,7 @@ const TABS = {
   SrlCosts:     ['Date', 'Amount', 'Item', 'Type'],
   // Countries = ISO codes visited on this trip ("GR,IT"). Who went: both | owner | partner (empty = both; private trips = owner).
   // Approx: empty = exact dates; month / year = an old trip you only remember roughly (Start = first day of that month/year).
-  Trips:        ['Trip', 'Emoji', 'Start', 'End', 'Budget', 'Private', 'Notes', 'Countries', 'Who', 'Approx'],
+  Trips:        ['Trip', 'Emoji', 'Start', 'End', 'Budget', 'Private', 'Notes', 'Countries', 'Who', 'Approx', 'BudgetStay'],   // Budget: day-to-day; BudgetStay: flights and places to stay
   // Type: plan (itinerary) | booking (tickets, hotels) | todo | pack | stop (a place on the route: Title = place, Notes = what you did)
   //       | extra (a cost that is not in any bank import: cash, paid by someone else, remembered)
   TripItems:    ['Trip', 'Type', 'Date', 'Time', 'Title', 'Cost', 'Done', 'Notes'],
@@ -341,7 +341,7 @@ function imports_() {
 }
 
 function upgrade_() {
-  if (prop_('SCHEMA') === '9j' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
+  if (prop_('SCHEMA') === '9k' && imports_().every(h => prop_('IMPORTED_' + h.id))) return;
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -433,6 +433,10 @@ function upgrade_() {
       ensureTabs_(ss_());
       fxUpgrade_();
       setProp_('SCHEMA', '9j');
+    }
+    if (prop_('SCHEMA') < '9k') {         // trips: a separate budget for flights and places to stay
+      ensureTabs_(ss_());
+      setProp_('SCHEMA', '9k');
     }
     imports_().filter(h => !prop_('IMPORTED_' + h.id)).forEach(h => {
       appendRows_('Transactions', h.transactions);
